@@ -1,0 +1,11 @@
+{
+  "autodeskProduct": "Fusion",
+  "type": "addin",
+  "id": "8C2E4A71-3B5D-4F09-9A6E-1D7C5B3F2E84",
+  "author": "NM Woodworks",
+  "description": {"": "Mesh to Solid: turn a mesh body (STL / OBJ / 3MF) into a real, editable solid with true cylinders, cones, fillets and chamfers. NM-MeshtoSketch: section a mesh into a sketch of true lines, arcs and circles with round sizes."},
+  "version": "0.1.0",
+  "runOnStartup": true,
+  "supportedOS": "windows|mac",
+  "editEnabled": true
+}

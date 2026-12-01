@@ -1,0 +1,25 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Mesh to Solid</title><style>
+*{box-sizing:border-box}body{margin:0;padding:14px 16px;background:#0a0c0f;color:#9aa6bd;font:13px/1.45 Barlow,"Helvetica Neue",Arial,sans-serif;overflow-y:auto}
+.cap{font:10px "IBM Plex Mono",Menlo,monospace;letter-spacing:.12em;text-transform:uppercase;color:#5d6880}
+h1{margin:2px 0 10px;font:600 17px/1.2 Barlow,"Helvetica Neue",Arial,sans-serif;color:#dfe5f0;overflow-wrap:anywhere}
+.bar{height:6px;background:#12161d;border:1px solid #1e2535;border-radius:3px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:#e8c547;transition:width .4s}
+#msg{margin:10px 0 2px;color:#c4cddd;white-space:pre-line;overflow-wrap:anywhere}
+#note{color:#5d6880;font-size:12px}.row{display:flex;justify-content:space-between;align-items:center;margin-top:12px}
+button{background:#12161d;border:1px solid #1e2535;border-radius:4px;color:#9aa6bd;padding:5px 12px;font:11px "IBM Plex Mono",Menlo,monospace;letter-spacing:.08em;text-transform:uppercase}
+button:hover{border-color:#e8c547;color:#e8c547}.ok .bar i{background:#4caf7d}.bad .bar i{background:#d9534f}.ok .cap b{color:#4caf7d}.bad .cap b{color:#d9534f}.cap b{font-weight:400;color:#e8c547}
+</style></head><body>
+<div class="cap">Mesh to Solid <b id="st">starting</b></div><h1 id="name">&nbsp;</h1>
+<div class="bar"><i id="pct"></i></div><div id="msg"></div><div id="note"></div>
+<div class="row"><span class="cap" id="secs"></span><button id="btn">Cancel</button></div>
+<script>
+var $=function(i){return document.getElementById(i)},done=false;
+function send(a){try{adsk.fusionSendData(a,'')}catch(e){}}
+function job(d){done=d.state==='done';document.body.className=done?(d.good?'ok':'bad'):'';
+ $('st').textContent=done?(d.good?'done':(d.ok?'check':'no solid')):(d.state==='ready'?'ready':'working');
+ $('name').textContent=d.name;$('pct').style.width=(done?100:Math.max(2,d.pct))+'%';$('msg').textContent=done?d.text:d.msg;
+ $('note').textContent=done?'':((d.state==='build'?'':'You can carry on in Fusion meanwhile.')+(d.more>0?' '+d.more+' more waiting.':''));
+ $('secs').textContent=d.secs+' s';$('btn').textContent=done?'Close':'Cancel'}
+window.fusionJavaScriptHandler={handle:function(a,s){try{if(a==='job')job(JSON.parse(s))}catch(e){}return 'OK'}};
+$('btn').onclick=function(){send(done?'close':'cancel')};
+var n=0,t=setInterval(function(){if(window.adsk||++n>40){clearInterval(t);send('ready')}},100);
+</script></body></html>

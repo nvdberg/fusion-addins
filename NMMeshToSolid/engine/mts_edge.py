@@ -16,9 +16,10 @@ Rules (never make things worse):
 Output: the same JSON with the changed bodies; top level 'edge_features' = [{body, kind, size, segs, sharp_vol}],
 segs = the sharp edge as line pieces [[x, y, z], [x, y, z]] (mm).
 """
-import argparse, copy, json, math
+import argparse, copy, json, math, pickle
 from collections import defaultdict
 import numpy as np
+import mts_check
 
 SQ = 0.03                                  # |cos| below this: a wall is square to P
 TOP = 0.9995                               # cos above this: still P's own plane
@@ -26,6 +27,7 @@ AMIN = 2.0                                 # mm2: smallest face tried as P
 NMAX = 60                                  # largest faces tried as P per body
 FLAT = 0.01                                # mm: touched faces must stay this flat
 WHY = []                                   # why a band was left alone (debug / report)
+STRAIGHT = 2e-5                            # mm: a corner this close to the line of its two edges is on it
 PASS = 0.97                                # share of band corners that must fit the cross-section
 
 
@@ -50,9 +52,27 @@ def _varea(V, E, f):
     return a
 
 
+def _vareas(V, E, F):
+    """_varea of every face, (nF, 3), and the first corner of every face."""
+    E = np.asarray(E, int); ul = []; fl = []; st = []; first = np.zeros(len(F), int); nu = 0
+    for fi, f in enumerate(F):
+        for k, L in enumerate(f['loops']):
+            st.append((nu, len(L)))
+            for e, o in L:
+                ul.append(E[e, 1] if o else E[e, 0]); fl.append(fi)
+            if k == 0:
+                first[fi] = ul[nu]
+            nu += len(L)
+    u = np.array(ul, int); nx = np.arange(1, nu + 1)
+    for s, n in st:
+        nx[s + n - 1] = s
+    A = np.zeros((len(F), 3)); np.add.at(A, np.array(fl, int), 0.5 * np.cross(V[u], V[u[nx]]))
+    return A, first
+
+
 def volume(b):
-    V = np.array(b['V'], float); E = b['E']
-    return abs(sum(float(V[_lv(E, f['loops'][0])[0]] @ _varea(V, E, f)) for f in b['F'])) / 3.0
+    V = np.array(b['V'], float); A, first = _vareas(V, b['E'], b['F'])
+    return abs(float((V[first] * A).sum())) / 3.0
 
 
 def _segdist(Q, A, B):
@@ -82,8 +102,10 @@ def _tidy(loops, E2, V2):
         if len(es) == 2:
             e1, e2 = es
             a = [x for x in E2[e1] if x != v][0]; b = [x for x in E2[e2] if x != v][0]
-            d1 = V2[v] - V2[a]; d2 = V2[b] - V2[v]
-            if a != b and np.linalg.norm(np.cross(d1, d2)) <= 1e-7 * max(1e-12, np.linalg.norm(d1) * np.linalg.norm(d2)) and d1 @ d2 > 0:
+            d1 = V2[v] - V2[a]; d2 = V2[b] - V2[v]; l1, l2 = np.linalg.norm(d1), np.linalg.norm(d2)
+            # straight on, or folded back over itself (the band's end lay on a face that ends in line with P: the outline
+            # would run out and back with no width, which Fusion triangulates wrongly)
+            if a != b and np.linalg.norm(np.cross(d1, d2)) <= max(1e-7 * l1 * l2, STRAIGHT * max(l1, l2)):
                 R.add(v)
     if not R:
         return loops
@@ -113,10 +135,30 @@ def _tidy(loops, E2, V2):
     return loops
 
 
+CROSSED = set()                                               # bands left alone because an outline would cross itself
+_LAST = [None, None]                                          # body, its arrays (try_plane looks at many planes of one body)
+
+
+def _full_step(c, P, cosn, ef, E, F, W):
+    """True when the first or last row of band c turns a whole step from the face next to it: then that 'flat' face is one
+    more facet of the same arc (a plain cylinder).  A real fillet starts and ends half a step off its flat faces."""
+    th = {f: math.degrees(math.acos(max(-1.0, min(1.0, cosn[f])))) for f in c}; lo = []; hi = []
+    for f in c:
+        gs = [g for e, _ in F[f]['loops'][0] for g, _ in ef[e] if g != f]
+        up = [th[g] - th[f] for g in gs if g in th and th[g] - th[f] > 0.5]; dn = [th[f] - th[g] for g in gs if g in th and th[f] - th[g] > 0.5]
+        if P in gs and up:
+            lo.append(th[f] / max(up))
+        if dn and any(e in W for e, _ in F[f]['loops'][0]):
+            hi.append((90.0 - th[f]) / max(dn))
+    return any(x and 0.8 < np.median(x) < 1.25 for x in (lo, hi))
+
+
 def try_plane(b, P, skip=()):
     """Bands (edge fillets / chamfers) around the flat face P.  Returns (new body, features, faces removed) or None."""
-    V = np.array(b['V'], float); E = b['E']; F = b['F']; ef = _maps(b)
-    N = np.array([f['n'] for f in F], float); n = N[P]; o = V[_lv(E, F[P]['loops'][0])[0]]
+    if _LAST[0] is not b:
+        _LAST[:] = [b, (np.array(b['V'], float), _maps(b), np.array([f['n'] for f in b['F']], float))]
+    V, ef, N = _LAST[1]; E = b['E']; F = b['F']
+    n = N[P]; o = V[_lv(E, F[P]['loops'][0])[0]]
     cosn = N @ n
     isband = lambda g: g != P and len(F[g]['loops']) == 1 and SQ < cosn[g] < TOP
     other = lambda e, f: [g for g, _ in ef[e] if g != f]
@@ -183,6 +225,8 @@ def try_plane(b, P, skip=()):
             kind = 'chamfer'
         elif not one and len(c) >= 3 and fil.mean() >= PASS:
             kind = 'fillet'
+            if _full_step(c, P, cosn, ef, E, F, set(W)):
+                WHY.append('%d faces: part of a longer arc, not a fillet between two flat faces' % len(c)); continue
         else:
             WHY.append('%d faces, depth %.3f: section is no quarter circle (%.0f%%) and no 45 deg line (%.0f%%)' % (
                 len(c), r, 100 * fil.mean(), 100 * cha.mean())); continue
@@ -269,16 +313,31 @@ def try_plane(b, P, skip=()):
         if out.get('C'):
             out['C'] = {str(em[int(k)]): v for k, v in out['C'].items() if int(k) in em}
         Vn = np.array(out['V'], float)
-        for fi in sorted(loops):
-            f = copy.deepcopy(F[fi]); f['loops'] = [[[em[e], o_] for e, o_ in L] for L in loops[fi]]
+        fis = sorted(loops); newl = [[[[em[e], o_] for e, o_ in L] for L in loops[fi]] for fi in fis]
+        ars = np.sqrt((_vareas(Vn, out['E'], [{'loops': x} for x in newl])[0] ** 2).sum(1)).tolist()
+        for fi, lo_, ar in zip(fis, newl, ars):
+            f = {k: (v if k == 'loops' else copy.deepcopy(v)) for k, v in F[fi].items()}; f['loops'] = lo_
             vs = [v for L in f['loops'] for v in _lv(out['E'], L)]
-            f['area'] = float(np.linalg.norm(_varea(Vn, out['E'], f))); c0 = Vn[vs].mean(0)
+            f['area'] = ar; c0 = Vn[vs].mean(0)
             f['o'] = (c0 - ((c0 - o) @ n) * n if fi == P else c0 - ((c0 - Vn[vs[0]]) @ np.array(f['n'], float)) * np.array(f['n'], float)).round(6).tolist()
             out['F'].append(f)
+        tv = [vm[v] for v in touched if v in vm]; tv = set(tv)
+        why = mts_check.worse(b, sorted(gone), out, [i for i, f in enumerate(out['F']) if any(v in tv for L in f['loops'] for e, _ in L for v in out['E'][e])], at=spots)
+        if why:
+            WHY.append(why); return None
         return out, [x[2] for x in sel], len(gone)
+    cands = [x for x in cands if x[2]['id'] not in CROSSED]
     if not cands:
         return None
-    r = build(cands)
+    spots = []; r = build(cands)
+    while r is None and spots and cands:                      # outlines would cross: leave out the bands that do it
+        S = np.array(spots); del spots[:]
+        d = [min(float(np.linalg.norm(p[:, None] - S[None], axis=2).min()) for p in (V[x[1]], Q[x[1]])) for x in cands]
+        no = [k for k, x in enumerate(d) if x <= max(1e-3, min(d) + 1e-6)]
+        CROSSED.update(cands[k][2]['id'] for k in no); cands = [x for k, x in enumerate(cands) if k not in no]
+        if not cands:
+            return None
+        r = build(cands)
     if r is None and len(cands) > 1:                          # one band spoils it: take the bands one at a time
         for x in cands:
             r = build([x])
@@ -316,9 +375,9 @@ def run_body(b, skip=()):
 def run(J, skip=()):
     rep = []; allf = []
     for bi, b in enumerate(J['bodies']):
-        keep = b
+        keep = b; CROSSED.clear()
         try:
-            nb, feats, log = run_body(copy.deepcopy(b), skip)
+            nb, feats, log = run_body(pickle.loads(pickle.dumps(b, -1)), skip)
             if feats:
                 sv = volume(nb)
                 for f in feats:
@@ -337,7 +396,7 @@ if __name__ == '__main__':
     ap.add_argument('--why', action='store_true')
     a = ap.parse_args()
     J = run(json.load(open(a.inp)), tuple(x for x in a.skip.split(';') if x))
-    json.dump(J, open(a.out, 'w'))
+    open(a.out, 'w').write(json.dumps(J))
     print('\n'.join(J['edge_report']))
     if a.why:
         print('\n'.join('  left alone: ' + w for w in WHY))

@@ -17,9 +17,11 @@ Edge curves in C:  [x,y,z] = arc midpoint,  {'ell': ..} (mts_cyl),  {'spl': {'cp
 
   python mts_taper.py body_cone.json -o body_taper.json
 """
-import sys, json, math, argparse, copy
+import sys, json, math, argparse, copy, pickle
 from collections import defaultdict, Counter
 import numpy as np
+import mts_fast
+import mts_check
 from scipy.optimize import least_squares
 from scipy.interpolate import make_interp_spline, CubicSpline
 
@@ -53,13 +55,21 @@ class Refuse(Exception):
 
 def frame(a):
     t = np.array([1.0, 0, 0]) if abs(a[0]) < 0.9 else np.array([0, 1.0, 0])
-    u = np.cross(a, t); u /= np.linalg.norm(u)
-    return u, np.cross(a, u)
+    u = _cx(a, t); u /= math.sqrt(u @ u)
+    return u, _cx(a, u)
 
 
 def ends(E, e, o):
     i, j = E[e]
     return (j, i) if o else (i, j)
+
+
+def _cx(a, b):
+    """Cross product of two single vectors (np.cross is slow for these)."""
+    return np.array((a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]))
+
+
+SCIPY_FIT = bool(__import__('os').environ.get('MTS_SCIPY_FIT'))    # 1: the old scipy fit, for comparing
 
 
 class Cone:
@@ -78,6 +88,15 @@ class Cone:
 
     def X(s, phi, t):
         return s.o + t * s.a + (s.A + s.B * t) * (math.cos(phi) * s.u + math.sin(phi) * s.v)
+
+    def pk(s):
+        """(o, a, u, v, A, B) for the compiled corner / edge solvers."""
+        return np.array([*s.o, *s.a, *s.u, *s.v, s.A, s.B], float)
+
+    def Xs(s, phi, t):
+        """X for arrays."""
+        w = s.A + s.B * t
+        return s.o + np.outer(t, s.a) + np.outer(w * np.cos(phi), s.u) + np.outer(w * np.sin(phi), s.v)
 
     def ruling(s, phi):
         e = math.cos(phi) * s.u + math.sin(phi) * s.v
@@ -98,6 +117,11 @@ def fit(P, Nn, K, free):
         a, o, A, B = unpack(x); d = P - o; t = d @ a; rho = np.linalg.norm(d - np.outer(t, a), axis=1)
         c = 1 / math.sqrt(1 + B * B)
         return np.concatenate([(rho - A - B * t) * c, 0.3 * (Nn @ a + sg * B * c)])
+    if mts_fast.HAVE and not SCIPY_FIT:
+        f = mts_fast.cone_fit(np.ascontiguousarray(P, float), np.ascontiguousarray(Nn, float), a0, o0, u, v, float(sg), float(K.A),
+                              float(K.B), bool(free[0]), bool(free[1]))
+        a = a0 + f[0] * u + f[1] * v; a /= np.linalg.norm(a)
+        return Cone(o0 + f[2] * u + f[3] * v, a, float(f[4]), float(f[5]), sg)
     x0 = np.zeros(6); x0[4], x0[5] = K.A, K.B
     r = least_squares(res, x0[idx], x_scale=np.array([0.01, 0.01, 0.1, 0.1, 1, 0.1])[idx])
     a, o, A, B = unpack(r.x)
@@ -118,6 +142,21 @@ class Body:
             if e in s.ef:
                 s.inc[i].add(e); s.inc[j].add(e)
         s._fv = {}
+        s._sk = {}
+
+    def sk(s, g):
+        """Surface of face g packed for the compiled solvers."""
+        k = s._sk.get(g)
+        if k is None:
+            k = s._sk[g] = mts_fast.pack(s.F[g], s.N[g])
+        return k
+
+    def fa(s):
+        """Flat arrays of the facets for the compiled searches, once per body."""
+        a = getattr(s, '_fa', None)
+        if a is None:
+            a = s._fa = mts_fast.arrays(s)
+        return a
 
     def flat(s, fi):
         f = s.F[fi]
@@ -143,23 +182,31 @@ class Body:
 # ---------------------------------------------------------------- finding the groups
 def seed_fit(B, s):
     """Local cone estimate around facet s from the facet normals, refined on the corners. None if not cone-like."""
-    F, N = B.F, B.N
-    patch = [s]; seen = {s}; q = [s]
-    while q and len(patch) < 40:
-        f = q.pop(0)
-        for e, _ in F[f]['loops'][0]:
-            for g in B.ef[e]:
-                if g not in seen and B.flat(g) and N[g] @ N[f] > 0.75:
-                    seen.add(g); patch.append(g); q.append(g)
-    if len(patch) < 6:
-        return None
+    F, N = B.F, B.N; fa = None
+    if mts_fast.HAVE:
+        fa = B.fa(); k = fa['pos'].get(s)
+        fa['stamp'] += 1
+        n = mts_fast.seed_patch(k, fa['ap'], fa['adj'], fa['N'], fa['seen'], fa['stamp'], fa['tmp'])
+        if not n:
+            return None
+        patch = fa['ids'][fa['tmp'][:n]]
+    else:
+        patch = [s]; seen = {s}; q = [s]
+        while q and len(patch) < 40:
+            f = q.pop(0)
+            for e, _ in F[f]['loops'][0]:
+                for g in B.ef[e]:
+                    if g not in seen and B.flat(g) and N[g] @ N[f] > 0.75:
+                        seen.add(g); patch.append(g); q.append(g)
+        if len(patch) < 6:
+            return None
     Nn = N[patch]; m = Nn.mean(0)
     _, sv, Vt = np.linalg.svd(Nn - m); sv = sv / math.sqrt(len(patch))
     a = Vt[2]; c = float(m @ a)
     if sv[2] > 0.006 or sv[1] < 0.01 or sv[2] > 0.3 * sv[1] or not (0.0 if CYL else 0.008) <= abs(c) < 0.985:
         return None
     u, v = frame(a)
-    cen = np.array([B.V[B.fv(g)].mean(0) for g in patch])
+    cen = np.array([B.V[B.fv(g)].mean(0) for g in patch]) if fa is None else fa['C'][fa['tmp'][:n]]
     # every facet normal line crosses the axis: least-squares point in the plane square to a
     c2 = np.c_[cen @ u, cen @ v]; n2 = np.c_[Nn @ u, Nn @ v]; n2 /= np.linalg.norm(n2, axis=1)[:, None]
     M = np.c_[-n2[:, 1], n2[:, 0]]; rhs = (M * c2).sum(1)
@@ -211,24 +258,42 @@ def _garr(B):
 
 def grow(B, s, K, tol=TOL):
     """Facets connected to s that lie on cone K (corners within tol, no wide flat land, normal as the cone's)."""
-    F = B.F; ga = _garr(B)
+    F = B.F
+    if mts_fast.HAVE:                                         # compiled flood: tests only the facets it reaches
+        fa = B.fa(); k = fa['pos'].get(s)
+        if k is None:
+            return set()
+        fa['stamp'] += 1
+        r = mts_fast.cone_grow(k, fa['ap'], fa['adj'], fa['seen'], fa['stamp'], fa['PV'], fa['vst'], fa['vf'], fa['MP'], fa['mst'],
+                               fa['mf'], fa['C'], fa['N'], K.o, K.a, K.u, K.v, float(K.A), float(K.B), float(K.cs), float(K.sg),
+                               float(K.q), float(tol))
+        return set(fa['ids'][r].tolist())
+    ga = _garr(B)
     if s not in ga['pos']:
         return set()
     N, vst = ga['N'], ga['vst']
-    m = np.abs(N @ K.a - K.q) <= 0.03
-    d = ga['PV'] - K.o; t = d @ K.a; x = d @ K.u; y = d @ K.v; rho = np.hypot(x, y); phi = np.arctan2(y, x)
-    m &= np.maximum.reduceat(np.abs(rho - K.A - K.B * t), vst) * K.cs <= tol
-    m &= np.minimum.reduceat(rho, vst) >= 1e-3
-    if not m[ga['pos'][s]]:
+    ax = ga.setdefault('ax', {}); kk = (K.o.tobytes(), K.a.tobytes()); c = ax.get(kk)
+    if c is None:                                             # everything that depends on the axis only: once per axis
+        if len(ax) > 400:
+            ax.clear()
+        d = ga['PV'] - K.o; t = d @ K.a; x = d @ K.u; y = d @ K.v; rho = np.hypot(x, y); phi = np.arctan2(y, x)
+        dm = ga['MP'] - K.o; dc = ga['C'] - K.o; pc = np.arctan2(dc @ K.v, dc @ K.u)
+        dp = phi - np.repeat(pc, ga['vf']); span = np.maximum.reduceat(np.abs((dp + math.pi) % (2 * math.pi) - math.pi), vst)
+        c = ax[kk] = (N @ K.a, t, rho, np.minimum.reduceat(rho, vst) >= 1e-3, np.hypot(dm @ K.u, dm @ K.v), dm @ K.a,
+                      0.08 + 0.01 * np.maximum.reduceat(rho, vst),
+                      (N * (np.outer(np.cos(pc), K.u) + np.outer(np.sin(pc), K.v))).sum(1),
+                      np.cos(np.minimum(span, math.radians(40)) + math.radians(5)))
+    Na, t, rho, rok, rhm, tm, land, Nr, cspan = c
+    m = (np.abs(Na - K.q) <= 0.03) & rok
+    k = ga['pos'][s]
+    if not m[k]:
         return set()
-    d = ga['MP'] - K.o                                         # wide flat land, not a cone facet
-    rm = np.abs(np.hypot(d @ K.u, d @ K.v) - K.A - K.B * (d @ K.a)) * K.cs
-    m &= np.maximum.reduceat(rm, ga['mst']) <= 0.08 + 0.01 * np.maximum.reduceat(rho, vst)
-    d = ga['C'] - K.o; pc = np.arctan2(d @ K.v, d @ K.u)
-    dp = phi - np.repeat(pc, ga['vf']); span = np.maximum.reduceat(np.abs((dp + math.pi) % (2 * math.pi) - math.pi), vst)
-    nid = K.sg * (np.outer(np.cos(pc), K.u) + np.outer(np.sin(pc), K.v) - K.B * K.a) * K.cs   # cone normal at the centre
-    m &= (N * nid).sum(1) > np.cos(np.minimum(span, math.radians(40)) + math.radians(5))
-    if not m[ga['pos'][s]]:
+    m &= np.maximum.reduceat(np.abs(rho - K.A - K.B * t), vst) * K.cs <= tol
+    if not m[k]:
+        return set()
+    m &= np.maximum.reduceat(np.abs(rhm - K.A - K.B * tm) * K.cs, ga['mst']) <= land   # wide flat land, not a cone facet
+    m &= K.sg * K.cs * (Nr - K.B * Na) > cspan                # normal as the cone's at the facet centre
+    if not m[k]:
         return set()
     okf = set(ga['ids'][m].tolist())
     G = {s}; st = [s]
@@ -255,10 +320,28 @@ def known_axes(B):
     return list(out.values())
 
 
-def axis_seed(B, s, axes):
-    """Cone through facet s about one of the known axes (chamfer / draft bands that run on round several centres
-    have no usable local fit).  Returns (cone, label) for the axis that collects the most facets, or None."""
-    n = B.N[s]; P = B.V[B.fv(s)]; cen = P.mean(0); best = None
+def axis_arrays(axes):
+    """The known axes as arrays (once per search): directions, points, frames."""
+    if not axes:
+        z = np.zeros((0, 3)); return z, z, z, z
+    fr = [frame(x[0]) for x in axes]
+    return tuple(np.ascontiguousarray(x, float) for x in ([x[0] for x in axes], [x[1] for x in axes], [f[0] for f in fr], [f[1] for f in fr]))
+
+
+def axis_seed(B, s, axes, arr, use):
+    """Cone through facet s about one of the known axes marked in use (chamfer / draft bands that run on round several
+    centres have no usable local fit).  Returns (cone, label) for the axis that collects the most facets, or None."""
+    n = B.N[s]; P = B.V[B.fv(s)]; best = None
+    if mts_fast.HAVE:
+        fa = B.fa(); k = fa['pos'][s]
+        i, Bs, sg, A, m, fa['stamp'] = mts_fast.axis_best(k, fa['N'][k], fa['PV'][fa['vst'][k]:fa['vst'][k] + fa['vf'][k]], fa['C'][k], *arr, use,
+                                                          0.0 if CYL else 0.008, TOL, fa['ap'], fa['adj'], fa['seen'], fa['stamp'], fa['tmp'],
+                                                          fa['PV'], fa['vst'], fa['vf'], fa['MP'], fa['mst'], fa['mf'], fa['C'], fa['N'])
+        if i < 0:
+            return None
+        a, o, lab = axes[i]
+        return Cone(o, a, float(A), float(Bs), float(sg)), lab
+    cen = P.mean(0); axes = [x for x, u in zip(axes, use) if u]
     for a, o, lab in axes:
         c = float(n @ a)
         if not (0.0 if CYL else 0.008) <= abs(c) < 0.985:
@@ -266,7 +349,7 @@ def axis_seed(B, s, axes):
         if abs(c) < 0.008:
             c = 0.0
         d = cen - o; rad = d - (d @ a) * a; rr = np.linalg.norm(rad)
-        if rr < 0.05 or abs(n @ np.cross(a, rad / rr)) > 0.03:
+        if rr < 0.05 or abs(n @ _cx(a, rad / rr)) > 0.03:
             continue
         sg = float(np.sign(n @ rad))
         if sg == 0:
@@ -302,17 +385,32 @@ def gverts(B, G):
     return sorted({x for g in G for x in B.fv(g)})
 
 
-def find(B, done):
-    """Yield (group, cone) for every cone-like group of facets not yet looked at."""
-    F = B.F; found = []; axes = known_axes(B)
+def _akey(x):
+    return (tuple(np.round(x[0], 4)), tuple(np.round(x[1], 3)))
+
+
+def find(B, done, memos):
+    """Yield (group, cone) for every cone-like group of facets not yet looked at.
+    memos: facet -> True (too small or refused before) or the axes it was tried on without a result; run_pass carries it
+    from body to body and drops what lies near a change."""
+    F = B.F; found = []; axes = known_axes(B); akeys = frozenset(_akey(x) for x in axes); arr = axis_arrays(axes); uses = {}
     for s in range(len(F)):
-        if s in done or not B.flat(s):
+        if s in done:
             continue
-        K = seed_fit(B, s); known = None
+        memo = memos.get(s)
+        if memo is True or memo is akeys or memo == akeys or not B.flat(s):   # (same axes as before: nothing new to try)
+            continue
+        K = None if memo is not None else seed_fit(B, s); known = None
         if K is None:
-            ks = axis_seed(B, s, axes)
+            use = uses.get(memo)                              # only the axes this facet was not tried on yet
+            if use is None:
+                use = uses[memo] = np.array([memo is None or _akey(x) not in memo for x in axes], bool)
+            ks = axis_seed(B, s, axes, arr, use) if use.any() else None
             if ks is None:
+                memos[s] = akeys if not memo else memo | akeys
                 continue
+            if memo is None:
+                memos[s] = frozenset()
             K, known = ks
         G = grow(B, s, K)
         for _ in range(6):                                    # refit on the whole group until it stops changing
@@ -329,8 +427,12 @@ def find(B, done):
                 break
             G = G2
         if len(G) < (3 if K.B == 0.0 else 4):
+            if known is None:
+                memos[s] = True
             continue
         done.add(s)
+        if known is None and len(G) < MINF:
+            memos[s] = True
         if len(G) < (MINF if known is None else 3 if K.B == 0.0 else MINF_AX) or any(len(G & g0) > 0.5 * len(G) for g0 in found):
             continue
         if known is not None:                                 # quietly skip fillet rows and slivers of a few degrees
@@ -402,40 +504,18 @@ def convert(B, G, K, how):
         s = float(np.sign(ka @ K.a)); B2 = math.tan(k['half']) * s
         return k['r'] - B2 * float(d @ K.a), B2
 
+    pk = K.pk(); none = np.zeros(0); cxs = {}
+
+    def cx(g):
+        if g not in cxs:
+            x = coax(g) if 'cone' in F[g] else None
+            cxs[g] = none if x is None else np.array(x, float)
+        return cxs[g]
+
     def hit(g, phi, tg):
         """t along the ruling at angle phi where it meets the surface of face g (root nearest tg), or None."""
-        p0, d = K.ruling(phi); f = F[g]
-        if 'cyl' in f:
-            c = f['cyl']; ca = np.array(c['a']); w = p0 - np.array(c['o']); w = w - (w @ ca) * ca; dd = d - (d @ ca) * ca
-            qa = dd @ dd; qb = 2 * (w @ dd); qc = w @ w - c['r'] ** 2
-            if qa < 1e-12:
-                return None
-            disc = qb * qb - 4 * qa * qc
-            if disc < 0:
-                return None
-            sq = math.sqrt(disc)
-            return min(((-qb - sq) / (2 * qa), (-qb + sq) / (2 * qa)), key=lambda x: abs(x - tg))
-        if 'cone' in f:
-            cx = coax(g)
-            if cx is not None:
-                A2, B2 = cx
-                return None if abs(K.B - B2) < 1e-9 else (A2 - K.A) / (K.B - B2)
-            k = f['cone']; ka = np.array(k['a']); w = p0 - np.array(k['o']); B2 = math.tan(k['half'])   # cone on another axis:
-            s0 = w @ ka; ds = d @ ka; w = w - s0 * ka; dd = d - ds * ka; r0 = k['r'] + B2 * s0; dr = B2 * ds   # |w + t dd| = r0 + t dr
-            qa = dd @ dd - dr * dr; qb = 2 * (w @ dd - r0 * dr); qc = w @ w - r0 * r0
-            if abs(qa) < 1e-12:
-                rt = [-qc / qb] if abs(qb) > 1e-12 else []
-            else:
-                disc = qb * qb - 4 * qa * qc
-                if disc < 0:
-                    return None
-                sq = math.sqrt(disc); rt = [(-qb - sq) / (2 * qa), (-qb + sq) / (2 * qa)]
-            rt = [x for x in rt if r0 + x * dr > 0]             # the real half of the other cone only
-            return min(rt, key=lambda x: abs(x - tg)) if rt else None
-        n = B.N[g]; den = d @ n
-        if abs(den) < 1e-6:
-            return None
-        return float(-((p0 - np.array(f['o'])) @ n) / den)
+        x = float(mts_fast.cone_hit(*B.sk(g), pk, cx(g), float(phi), float(tg)))
+        return None if x != x else x
 
     # directed boundary (the way the cone facets walk it) -> closed loops
     nxt = {}
@@ -493,19 +573,8 @@ def convert(B, G, K, how):
     newpos = {}; PHn = {}; Tn = {}
 
     def solve2(g1, g2, phi, t):
-        for _ in range(25):
-            r = np.array([B.sres(g1, K.X(phi, t)), B.sres(g2, K.X(phi, t))])
-            if np.abs(r).max() < 1e-11:
-                return phi, t
-            h = 1e-6
-            J = np.array([[(B.sres(g, K.X(phi + h, t)) - B.sres(g, K.X(phi - h, t))) / (2 * h),
-                           (B.sres(g, K.X(phi, t + h)) - B.sres(g, K.X(phi, t - h))) / (2 * h)] for g in (g1, g2)])
-            if abs(np.linalg.det(J)) < 1e-9:
-                return None
-            dx = np.linalg.solve(J, -r); phi += dx[0]; t += dx[1]
-            if abs(dx[1]) > 0.5 or abs(dx[0]) > 0.5:
-                return None
-        return None
+        ok, p, x = mts_fast.cone_solve2(*B.sk(g1), *B.sk(g2), pk, float(phi), float(t))
+        return (float(p), float(x)) if ok else None
 
     def square(g):
         return 'cyl' not in F[g] and 'cone' not in F[g] and abs(B.N[g] @ K.a) > 0.9999
@@ -545,36 +614,39 @@ def convert(B, G, K, how):
             runs.append({'g': nb[es[0]], 'es': es, 'vs': vs, 'ph': ph, 'ts': ts, 'closed': not hs, 'cuts': [], 'loop': li})
     rmid = float(np.mean(rho_))
 
-    def curve_t(R, phi):
-        """t of the run's exact curve at (unwrapped) angle phi; ends blended onto the kept corners."""
-        ph, ts = R['ph'], R['ts']
+    def curve_ts(R, phis):
+        """t of the run's exact curve at the (unwrapped) angles phis; ends blended onto the kept corners."""
+        ph, ts = R['ph'], R['ts']; phis = np.asarray(phis, float)
         xs, ys = (ph, ts) if ph[-1] > ph[0] else (ph[::-1], ts[::-1])
-
-        def raw(p):
+        xs = np.array(xs, float); ys = np.array(ys, float)
+        ps = phis if R['closed'] else np.r_[phis, ph[0], ph[-1]]
+        if not R.get('approx'):
+            t = np.empty(len(ps)); lim = 0.1 + 0.5 * R['dt'] + 0.1 * R['step']
+            if not mts_fast.cone_raw(ps, xs, ys, bool(R['closed']), *B.sk(R['g']), pk, cx(R['g']), float(lim), t):
+                R['approx'] = True
+        if R.get('approx'):
             if R['closed']:
-                p = xs[0] + (p - xs[0]) % (xs[-1] - xs[0])
-            if R.get('approx') and not R['closed']:           # stand-in: one smooth line on the cone, corner to corner
-                return float(ys[0] + (ys[-1] - ys[0]) * (p - xs[0]) / (xs[-1] - xs[0]))   # (through the mesh points it kinks)
-            tg = float(np.interp(p, xs, ys))
-            if R.get('approx'):
-                return tg
-            t = hit(R['g'], p, tg)
-            lim = 0.1 + 0.5 * R['dt'] + 0.1 * R['step']
-            if t is None or abs(t - tg) > lim:
-                R['approx'] = True; return tg
-            return t
-        t = raw(phi)
+                t = np.interp(xs[0] + (ps - xs[0]) % (xs[-1] - xs[0]), xs, ys)
+            else:                                             # stand-in: one smooth line on the cone, corner to corner
+                t = ys[0] + (ys[-1] - ys[0]) * (ps - xs[0]) / (xs[-1] - xs[0])   # (through the mesh points it kinks)
         if R['closed']:
             return t
-        d0 = ts[0] - raw(ph[0]); d1 = ts[-1] - raw(ph[-1])
-        return t + d0 + (d1 - d0) * (phi - ph[0]) / (ph[-1] - ph[0])
+        d0 = ts[0] - t[-2]; d1 = ts[-1] - t[-1]
+        return t[:-2] + d0 + (d1 - d0) * (phis - ph[0]) / (ph[-1] - ph[0])
+
+    def curve_t(R, phi):
+        return float(curve_ts(R, [phi])[0])
     for R in runs:
         R['dt'] = float(np.abs(np.diff(R['ts'])).max()); R['span'] = abs(R['ph'][-1] - R['ph'][0])
         R['step'] = float(np.abs(np.diff(R['ph'])).max()) * rmid
         R['rule'] = len(R['es']) == 1 and R['span'] * rmid < 1e-4      # edge along a ruling: straight line
+        for e in R['es']:                                     # a curved edge that bows out sideways cannot be followed round
+            if B.b.get('C', {}).get(str(e)):
+                q = mts_check.edge_points(B.b, e)[1:-1]; x = K.coords(q)[2]; m_ = 0.5 * (R['ph'][0] + R['ph'][-1])
+                if np.abs(np.array([math.remainder(p_ - m_, 2 * math.pi) for p_ in x])).max() * rmid > 0.5 * R['span'] * rmid + 0.05:
+                    raise Refuse('a curved edge bows out sideways')
         if not R['rule']:                                     # neighbour nearly along the rulings: no clean crossing,
-            for p in np.linspace(R['ph'][0], R['ph'][-1], 65):   # use the straight run on the cone instead (checked below)
-                curve_t(R, p)
+            curve_ts(R, np.linspace(R['ph'][0], R['ph'][-1], 65))   # use the straight run on the cone instead (checked below)
 
     # seams along rulings so that no face spans more than SECTOR
     V2 = [p.copy() for p in V]
@@ -641,7 +713,7 @@ def convert(B, G, K, how):
         """Spline through the exact curve spaced by length along it (a curve that runs along a ruling at one end is
         steep in phi there, and even steps in phi never settle)."""
         x = (1 - np.cos(np.pi * np.linspace(0, 1, 1025))) / 2
-        tab = np.array([exact(pa + (pb - pa) * q) for q in x]); tab[0] = Pa; tab[-1] = Pb
+        tab = exact(pa + (pb - pa) * x); tab[0] = Pa; tab[-1] = Pb
         L = np.r_[0, np.cumsum(np.linalg.norm(np.diff(tab, axis=0), axis=1))]
         if L[-1] < 1e-9 or np.diff(L).min() <= 0:
             return None
@@ -662,9 +734,9 @@ def convert(B, G, K, how):
             kinds['line'] += 1; return ne
 
         def exact(p):
-            return K.X(p, curve_t(R, p))
-        ps = np.linspace(pa, pb, 17); pts = np.array([exact(p) for p in ps]); pts[0] = Pa; pts[-1] = Pb
-        dev_nb = max(dev_nb, max(abs(B.sres(R['g'], q)) for q in pts[1:-1]))
+            return K.Xs(p, curve_ts(R, p))
+        ps = np.linspace(pa, pb, 17); pts = exact(ps); pts[0] = Pa; pts[-1] = Pb
+        dev_nb = max(dev_nb, float(mts_fast.surf_max(*B.sk(R['g']), np.ascontiguousarray(pts[1:-1]))))
         ch = Pb - Pa; L = np.linalg.norm(ch)
         if L > 1e-9:
             w = pts - Pa; w = w - np.outer(w @ ch / L, ch / L)
@@ -681,10 +753,10 @@ def convert(B, G, K, how):
                 C2[str(ne)] = [float(c) for c in mid]; kinds['arc'] += 1; return ne
         n = 5
         while True:
-            u = np.linspace(0, 1, n); pts = np.array([exact(pa + (pb - pa) * x) for x in u]); pts[0] = Pa; pts[-1] = Pb
+            u = np.linspace(0, 1, n); pts = exact(pa + (pb - pa) * u); pts[0] = Pa; pts[-1] = Pb
             sp = make_interp_spline(u, pts, k=3)
             um = (u[:-1] + u[1:]) / 2
-            err = max(np.linalg.norm(sp(x) - exact(pa + (pb - pa) * x)) for x in um)
+            err = float(np.linalg.norm(sp(um) - exact(pa + (pb - pa) * um), axis=1).max())
             if err < SPL:
                 break
             if n > 130:
@@ -799,13 +871,15 @@ def run_body(b):
     """Strict pass first; then one more pass that lets a neighbour sit up to OFF2 off, for what is left (done first,
     a loose small cone can spoil the corners a larger exact one needs)."""
     global OFF
-    log = []; strict = OFF
+    log = []; strict = OFF; memos = {}
     try:
-        b = run_pass(b, log); n = len(log)
+        b = run_pass(b, log, memos); n = len(log)
         if not any('kept faceted' in l and l.startswith('taper') for l in log):
             return b, log                                     # no cone was refused: nothing for the loose pass
         OFF = OFF2
-        b = run_pass(b, log)
+        for g in [g for g, m in memos.items() if m is True]:   # refused under the strict rule: look again
+            del memos[g]
+        b = run_pass(b, log, memos)
         log[n:] = [l for l in log[n:] if 'kept faceted' not in l]
         refused = [l.split(':')[0] for l in log[:n] if 'kept faceted' in l]
         done2 = {l.split(':')[0] for l in log[n:]}
@@ -815,10 +889,10 @@ def run_body(b):
     return b, log
 
 
-def run_pass(b, log):
+def run_pass(b, log, memos):
     for _ in range(200):
         B = Body(b); done = set(); hit = None
-        for G, K, how in find(B, done):
+        for G, K, how in find(B, done, memos):
             P = B.V[gverts(B, G)]; t, rho, phi = K.coords(P)
             tag = 'taper r %.3f..%.3f, %.1f deg' % (rho.min(), rho.max(), math.degrees(math.atan(abs(K.B))))
             if K.B == 0.0:
@@ -831,16 +905,28 @@ def run_pass(b, log):
                 if sweep < (MINSWEEP_AX if how.startswith('axis of') else MINSWEEP) or slant < MINLEN or (K.B != 0.0 and abs(K.B) * np.ptp(t) < 0.05):
                     raise Refuse('too small to call a cone (%.0f deg sweep, %.2f mm long)' % (sweep, slant))
                 hit, msg = convert(B, G, K, how)
+                why = mts_check.worse(b, G, hit, range(len(b['F']) - len(G), len(hit['F'])))
+                if why:
+                    hit = None; raise Refuse(why)
+                Q = B.V[sorted({x for g in G for h in ({g} | {h for e, _ in B.F[g]['loops'][0] for h in B.ef[e]}) for x in B.fv(h)})]
+                lo, hi = Q.min(0) - 1.0, Q.max(0) + 1.0       # the group and the faces next to it (their corners move)
             except Refuse as r:
                 line = '%s: %d facets, %s, kept faceted' % (tag, len(G), r)
                 REFUSED[line] = B.V[gverts(B, G)][:60].round(4).tolist()   # the fillet step may still convert these
                 if line not in log:
                     log.append(line)
+                for g in G:                                   # not again until something changes next to it
+                    memos[g] = True
                 continue
             log.append('%s: %s' % (tag, msg)); break
         if hit is None:
             break
-        b = hit
+        b = hit; inb = ((B.V >= lo) & (B.V <= hi)).all(1); new = {}   # (convert keeps the order of the other faces)
+        for g in range(len(B.F)):
+            if g not in G:
+                new[g] = len(new)
+        keep = {new[g]: m for g, m in memos.items() if g in new and not inb[B.fv(g)].any()}
+        memos.clear(); memos.update(keep)
     return b
 
 
@@ -880,7 +966,7 @@ def run(J):
     if fan:
         rep.append('%d of %d round-wall hints are slices of a doubly curved blend, left for the fillet step' % (len(fan), len(H)))
     for bi, b in enumerate(J['bodies']):
-        keep = copy.deepcopy(b)
+        keep = pickle.loads(pickle.dumps(b, -1))
         try:
             nb_, log = run_body(b)
         except Exception as ex:                               # never make things worse: this body stays as it came in

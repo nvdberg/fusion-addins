@@ -27,6 +27,73 @@ def load_any(path):
     return m
 
 
+def untangle(m):
+    """Loose skins removed, and shapes that only touch along a line taken apart there: (mesh, note or None).
+
+    Four triangles on one edge = two pieces of material that meet in a line. Each pair of triangles that bounds the same
+    piece of material stays together and gets its own copy of the edge; nothing moves."""
+    F = np.asarray(m.faces); V = np.asarray(m.vertices, float); note = []
+    ok = (F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 2] != F[:, 0])
+    F = F[ok]
+    sf = np.sort(F, 1); _, inv, cnt = np.unique(sf, axis=0, return_inverse=True, return_counts=True); inv = inv.ravel()
+    if (cnt > 1).any():                                        # the same triangle more than once
+        even = np.where((F < np.roll(F, -1, 1)).sum(1) == 2, 1, -1); drop = np.zeros(len(F), bool)
+        for k in np.nonzero(cnt > 1)[0]:
+            i = np.nonzero(inv == k)[0]; up, dn = i[even[i] > 0], i[even[i] < 0]; n = min(len(up), len(dn))
+            drop[up[:n]] = drop[dn[:n]] = True; drop[up[n + 1:]] = drop[dn[n + 1:]] = True
+        note.append('%d doubled triangles left out' % drop.sum()); F = F[~drop]
+    for _ in range(3):
+        u, v = F.ravel(), np.roll(F, -1, 1).ravel(); w = np.roll(F, -2, 1).ravel(); fi = np.repeat(np.arange(len(F)), 3)
+        k = np.minimum(u, v).astype(np.int64) * len(V) + np.maximum(u, v); o = np.argsort(k, kind='stable'); ks = k[o]
+        st = np.nonzero(np.r_[True, ks[1:] != ks[:-1]])[0]; n = np.diff(np.r_[st, len(ks)])
+        if not (n > 2).any():
+            break
+        link = []; hot = set(); taken = 0                      # link: pairs of half-edges that stay together
+        two = st[n == 2]; link.append(np.stack([o[two], o[two + 1]], 1)); L2 = []
+        for s0, c in zip(st[n > 2], n[n > 2]):
+            h = o[s0:s0 + c]; a, b = int(min(u[h[0]], v[h[0]])), int(max(u[h[0]], v[h[0]])); sg = np.where(u[h] == a, 1, -1)
+            if c % 2 or sg.sum():
+                continue
+            e = V[b] - V[a]; e /= np.linalg.norm(e) + 1e-30; r = V[w[h]] - V[a]; r -= np.outer(r @ e, e)
+            x = r[0] / (np.linalg.norm(r[0]) + 1e-30); y = np.cross(e, x)
+            q = np.argsort(np.mod(np.arctan2(r @ y, r @ x) + 1e-9, 2 * np.pi)); h, sg = h[q], sg[q]
+            if (sg == np.roll(sg, -1)).any():
+                continue
+            if sg[0] > 0:                                      # a piece of material runs from a -1 triangle on to the next +1
+                h = np.roll(h, -1)
+            L2 += [(h[i], h[i + 1]) for i in range(0, c, 2)]; hot |= {a, b}; taken += 1
+        if not taken:
+            break
+        link = np.concatenate([link[0], np.array(L2)])
+        # corners (3 f + i) at the hot vertices, joined over the kept edges: one copy of the vertex for each fan
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        i, j = link[:, 0], link[:, 1]; nx = lambda q: q - q % 3 + (q % 3 + 1) % 3      # half-edge q starts at corner q, ends at nx(q)
+        A, B = np.r_[i, nx(i)], np.r_[nx(j), j]; same = F.ravel()[A] == F.ravel()[B]; A, B = A[same], B[same]
+        lab = connected_components(coo_matrix((np.ones(len(A)), (A, B)), shape=(3 * len(F),) * 2), directed=False)[1]
+        G = F.ravel().copy(); nv = [V]; N = len(V); split = 0
+        for q in sorted(hot):
+            co = np.nonzero(F.ravel() == q)[0]; ls = list(dict.fromkeys(lab[co]))
+            for l in ls[1:]:
+                G[co[lab[co] == l]] = N; nv.append(V[q:q + 1]); N += 1; split += 1
+        F = G.reshape(-1, 3); V = np.concatenate(nv)
+        # an edge whose two ends stay whole: a point in the middle, one for each pair
+        u, v = F.ravel(), np.roll(F, -1, 1).ravel(); k = np.minimum(u, v).astype(np.int64) * len(V) + np.maximum(u, v)
+        kk, c = np.unique(k, return_counts=True); bad = set(kk[c > 2].tolist()); done_f = set(); add = []; kill = []; nv = [V]; N = len(V)
+        for p_, q_ in L2:
+            if int(k[p_]) in bad and not {p_ // 3, q_ // 3} & done_f:
+                done_f |= {p_ // 3, q_ // 3}
+                for q in (p_, q_):
+                    f = q // 3; a, b, c_ = F[f][[q % 3, (q + 1) % 3, (q + 2) % 3]]; add += [[a, N, c_], [N, b, c_]]; kill.append(f)
+                nv.append(((V[u[p_]] + V[v[p_]]) / 2)[None]); N += 1
+        if add:
+            F = np.concatenate([np.delete(F, kill, 0), np.array(add)]); V = np.concatenate(nv)
+        note.append('%d edges where shapes only touch taken apart' % taken)
+    if not note:
+        return m, None
+    return trimesh.Trimesh(V, F, process=False), '; '.join(note)
+
+
 def shells(m):
     """Face index arrays, one per edge-connected shell."""
     g = trimesh.graph.connected_components(m.face_adjacency, nodes=np.arange(len(m.faces)), min_len=1)
@@ -98,7 +165,7 @@ class Shell:
         self.R, self.nreg = R, nreg
         return R
 
-    def merge(self, ang=3.0, flat=0.05, keep=()):
+    def merge(self, ang=3.0, flat=0.05, keep=(), new=None):
         """Fuse neighbouring near-flat regions (a slightly twisted quad, two triangles of one wall) while the fused
         face stays within `flat` mm of one plane.  Only after the strict pass, so real edges and arc facets stay."""
         if flat <= self.flat:
@@ -166,32 +233,30 @@ class Shell:
             par[rb] = ra; vs[ra] |= vs.pop(rb); ns[ra] += ns[rb]; n0 += 1
         lab = {}
         R = np.array([lab.setdefault(root(r), len(lab)) for r in self.R])
+        if new is not None:
+            new.update({r: lab[root(r)] for r in range(self.nreg)})
         self.R, self.nreg = R, len(lab)
         return n0
 
-    def planes(self, corner_pos=None, loops=None):
-        """Least-squares plane per region (on all its vertices, or on its corner positions)."""
-        P = []
-        for r in range(self.nreg):
-            fs = np.where(self.R == r)[0]
-            if corner_pos is not None:
-                vids = sorted({v for L in loops[r] for v in L})
-                pts = np.array([corner_pos[v] for v in vids])
-            else:
-                pts = self.V0[np.unique(self.F[fs])]
-            nn = (self.N[fs] * self.area2[fs, None]).sum(0); nn /= np.linalg.norm(nn)
-            c = pts.mean(0)
-            if len(pts) >= 3:
-                w, U = np.linalg.eigh(np.cov((pts - c).T) if len(pts) > 3 else (pts - c).T @ (pts - c))
-                n = U[:, 0]
-                if w[1] < 1e-12:                            # collinear points: keep the facet normal
-                    n = nn
-                if n @ nn < 0:
-                    n = -n
-            else:
-                n = nn
-            P.append((c, n))
-        return P
+    def planes(self, own=None, pts=None):
+        """Least-squares plane per region: (centres, normals).  own / pts: region and position of every fitted point
+        (default: all vertices of the region), region order."""
+        n = self.nreg
+        if own is None:
+            k = np.unique(np.repeat(self.R, 3).astype(np.int64) * len(self.V0) + self.F.ravel())
+            own, pts = k // len(self.V0), self.V0[k % len(self.V0)]
+        nn = np.zeros((n, 3)); np.add.at(nn, self.R, self.N * self.area2[:, None])
+        nn /= np.maximum(np.linalg.norm(nn, axis=1), 1e-300)[:, None]
+        cnt = np.bincount(own, minlength=n); c = np.stack([np.bincount(own, pts[:, i], n) for i in range(3)], 1) / np.maximum(cnt, 1)[:, None]
+        d = pts - c[own]; M = np.empty((n, 3, 3))
+        for i in range(3):
+            for j in range(i + 1):
+                M[:, i, j] = M[:, j, i] = np.bincount(own, d[:, i] * d[:, j], n)
+        M /= np.where(cnt > 3, np.maximum(cnt - 1, 1), 1)[:, None, None]
+        w, U = np.linalg.eigh(M); nv = U[:, :, 0].copy()
+        bad = (cnt < 3) | (w[:, 1] < 1e-12)                  # collinear points: keep the facet normal
+        nv[bad] = nn[bad]; nv[(nv * nn).sum(1) < 0] *= -1
+        return c, nv
 
     def boundary_loops(self):
         """Per region: list of loops, each a list of vertex ids in walking order (outward-normal CCW)."""
@@ -260,21 +325,27 @@ class Shell:
     def snap(self, iters=8, max_shift=0.05):
         """Move corners onto the intersection of their planes; refit planes on the corners; repeat."""
         loopsC = {r: [[v for v in L if v in self.C] for L in Ls] for r, Ls in self.loops.items()}
-        pos = {v: self.V0[v].copy() for v in self.C}
-        P = self.planes()
+        C = np.array(sorted(self.C)); at = {int(v): i for i, v in enumerate(C)}; V0 = self.V0[C]; pos = V0.copy()
+        ci = np.array([i for i, v in enumerate(C) for r in self.inc[v]]); ri = np.array([r for v in C for r in self.inc[v]])
+        own = []; pid = []
+        for r in range(self.nreg):
+            ids = sorted({at[v] for L in loopsC[r] for v in L}); own += [r] * len(ids); pid += ids
+        own = np.array(own); pid = np.array(pid); lam = 1e-6; m = len(C)
+        o, n = self.planes()
         for it in range(iters):
-            for v in self.C:
-                rs = list(self.inc[v])
-                A = np.array([P[r][1] for r in rs]); d = np.array([P[r][1] @ P[r][0] for r in rs])
-                lam = 1e-6
-                p = np.linalg.solve(A.T @ A + lam * np.eye(3), A.T @ d + lam * self.V0[v])
-                if np.linalg.norm(p - self.V0[v]) > max_shift:
-                    p = self.V0[v].copy()
-                pos[v] = p
-            P = self.planes(pos, loopsC)
-        res = max((abs((pos[v] - P[r][0]) @ P[r][1]) for v in self.C for r in self.inc[v]), default=0)
-        shift = max((np.linalg.norm(pos[v] - self.V0[v]) for v in self.C), default=0)
-        self.pos, self.P, self.loopsC = pos, P, loopsC
+            A = n[ri]; d = (n * o).sum(1)[ri]; M = np.empty((m, 3, 3)); b = np.empty((m, 3))
+            for i in range(3):
+                b[:, i] = np.bincount(ci, A[:, i] * d, m)
+                for j in range(i + 1):
+                    M[:, i, j] = M[:, j, i] = np.bincount(ci, A[:, i] * A[:, j], m)
+            M += lam * np.eye(3); b += lam * V0
+            p = np.linalg.solve(M, b[:, :, None])[:, :, 0]
+            far = np.linalg.norm(p - V0, axis=1) > max_shift
+            p[far] = V0[far]; pos = p
+            o, n = self.planes(own, pos[pid])
+        res = float(np.abs(((pos[ci] - o[ri]) * n[ri]).sum(1)).max()) if len(ci) else 0
+        shift = float(np.linalg.norm(pos - V0, axis=1).max()) if m else 0
+        self.pos = {int(v): pos[i] for i, v in enumerate(C)}; self.P = list(zip(o, n)); self.loopsC = loopsC
         return res, shift
 
     def topology(self):
@@ -283,6 +354,19 @@ class Shell:
             vid[v] = len(Vout); Vout.append([round(float(x), 6) for x in self.pos[v]])
         E = []; ekey = {}
         Fout = []
+        # projected area of every loop at once (corners only)
+        us = []; st = []
+        for r in range(self.nreg):
+            for L in self.loops[r]:
+                c_ = [v for v in L if v in self.C]; st.append((len(us), len(c_), r)); us += c_
+        ar = []
+        if us:
+            pu = np.array([self.pos[v] for v in us]); nx = np.arange(1, len(us) + 1); own = np.empty(len(us), int)
+            for k, (s0, n0, r) in enumerate(st):
+                nx[s0 + n0 - 1:s0 + n0] = s0; own[s0:s0 + n0] = k
+            A_ = np.zeros((len(st), 3)); np.add.at(A_, own, np.cross(pu, pu[nx]))
+            ar = ((A_ * np.array([self.P[r][1] for _, _, r in st])).sum(1) / 2).tolist()
+        ia = 0
         for r in range(self.nreg):
             Ls = []
             for L in self.loops[r]:
@@ -299,10 +383,7 @@ class Shell:
                 Ls.append(lp)
             # outer loop first: largest projected area
             c, nrm = self.P[r]
-            def parea(L):
-                pts = np.array([self.pos[v] for v in L if v in self.C])
-                return np.cross(pts, np.roll(pts, -1, 0)).sum(0) @ nrm / 2
-            areas = [parea(L) for L in self.loops[r]]
+            areas = ar[ia:ia + len(Ls)]; ia += len(Ls)
             order = np.argsort(-np.array(areas))
             Fout.append({'o': [round(float(x), 6) for x in c], 'n': [round(float(x), 9) for x in nrm],
                          'loops': [Ls[i] for i in order], 'area': float(max(areas))})
@@ -311,52 +392,146 @@ class Shell:
 
 def check(body):
     """Edge use + volume of the planar polyhedron (divergence theorem)."""
-    V = np.array(body['V']); use = defaultdict(int); vol = 0.0
+    V = np.array(body['V']); use = defaultdict(int); E = body['E']; us = []; nx = []; own = []; hd = []; Nl = []
     for f in body['F']:
-        n = np.array(f['n'])
         for L in f['loops']:
-            pts = []
+            s0 = len(us); k = len(hd); hd.append(s0); Nl.append(f['n'])
             for e, opp in L:
-                a, b = body['E'][e]
-                if opp:
-                    a, b = b, a
-                pts.append(V[a]); use[(e, opp)] += 1
-            pts = np.array(pts)
-            vol += (np.cross(pts, np.roll(pts, -1, 0)).sum(0) @ n / 2) * (pts[0] @ n) / 3
+                us.append(E[e][1] if opp else E[e][0]); own.append(k); use[(e, opp)] += 1
+            nx += list(range(s0 + 1, len(us))) + [s0]
+    A_ = np.zeros((len(hd), 3)); us = np.array(us, int); np.add.at(A_, own, np.cross(V[us], V[us[nx]])); Nl = np.array(Nl, float)
+    vol = float(((A_ * Nl).sum(1) / 2 * (V[us[hd]] * Nl).sum(1) / 3).sum())
     bad = sum(1 for e in range(len(body['E'])) if use[(e, False)] != 1 or use[(e, True)] != 1)
     return vol, bad
 
 
-def run(mesh, ang=0.5, flat=0.005, min_vol=0.0, merge_ang=3.0, merge_flat=0.0):
+def inside(p, T):
+    """How many times the closed triangles T wind round each point p (0 = outside, 1 = inside)."""
+    r = []
+    for q in np.atleast_2d(p):
+        a, b, c = T[:, 0] - q, T[:, 1] - q, T[:, 2] - q
+        la, lb, lc = (np.linalg.norm(x, axis=1) for x in (a, b, c))
+        d = la * lb * lc + (a * b).sum(1) * lc + (b * c).sum(1) * la + (c * a).sum(1) * lb
+        r.append(np.arctan2((a * np.cross(b, c)).sum(1), d).sum() / (2 * math.pi))
+    return np.array(r)
+
+
+def pockets(S):
+    """S = [(triangles turned outwards, volume, was inside out)] -> {shell: shell it is a closed pocket in}: a shell that lies
+    completely inside another one and is wound the other way round than that one."""
+    out = {}; lo = [x[0].min((0, 1)) for x in S]; hi = [x[0].max((0, 1)) for x in S]
+    for i, (T, v, neg) in enumerate(S):
+        P = T.reshape(-1, 3); P = P[np.linspace(0, len(P) - 1, 9).astype(int)]
+        C = [j for j in range(len(S)) if j != i and S[j][1] > v and (lo[j] <= lo[i]).all() and (hi[j] >= hi[i]).all()
+             and (inside(P, S[j][0]) > 0.9).all()]
+        if C:
+            j = min(C, key=lambda j: S[j][1])                      # the smallest shell round it
+            if S[j][2] != neg:
+                out[i] = j
+    return {i: j for i, j in out.items() if j not in out}          # a pocket in a pocket stays a body of its own
+
+
+def label(S):
+    """Recognise true round shapes (mts_prim) and cut the regions of S along their borders: (group per region or -1, surfaces)."""
+    import mts_prim
+    import scipy.sparse as sp
+    from scipy.sparse.csgraph import connected_components
+    f = mts_prim.find(S)
+    if not f.surf:
+        return None, []
+    n = len(S.F); t = f.tri; key = np.where(t >= 0, f.R, f.n + S.R)
+    # a triangle without area goes with the neighbour on its longest side
+    for _ in range(5):
+        ch = 0
+        for i in np.nonzero(S.degen & (t < 0))[0]:
+            g = max(((float(np.linalg.norm(S.V0[u] - S.V0[v])), S.opp(u, v)) for u, v in zip(S.F[i], np.roll(S.F[i], -1)) if S.opp(u, v) is not None), default=None)
+            if g and key[i] != key[g[1]]:
+                key[i] = key[g[1]]; ch += 1
+        if not ch:
+            break
+    a, b = [], []
+    H = np.concatenate([S.F[:, [0, 1]], S.F[:, [1, 2]], S.F[:, [2, 0]]]); fo = np.tile(np.arange(n), 3)
+    k = np.minimum(H[:, 0], H[:, 1]).astype(np.int64) * len(S.V0) + np.maximum(H[:, 0], H[:, 1]); o = np.argsort(k, kind='stable'); k = k[o]
+    i = np.nonzero(k[1:] == k[:-1])[0]; a, b = fo[o][i], fo[o][i + 1]; w = key[a] == key[b]
+    S.nreg, S.R = connected_components(sp.coo_matrix((np.ones(w.sum()), (a[w], b[w])), shape=(n, n)), directed=False)
+    S.R = S.R.astype(int); pg = -np.ones(S.nreg, int); m = t >= 0; pg[S.R[m]] = t[m]
+    return pg, [s.out(side < 0) for s, side in f.surf]
+
+
+def run(mesh, ang=0.5, flat=0.005, min_vol=0.0, merge_ang=3.0, merge_flat=0.0, prim=False):
     m = load_any(mesh)
-    out = {'bodies': [], 'report': []}
+    out = {'bodies': [], 'report': []}; turned = []; note = None
+    c = np.unique(np.sort(m.edges, 1), axis=0, return_counts=True)[1]
+    if (c > 2).any():
+        m, note = untangle(m)
+        if note:
+            out['notes'] = [note]
     for si, fs in enumerate(shells(m)):
         sub = m.submesh([fs], append=True, repair=False)
-        sub.merge_vertices(digits_vertex=5)
+        if note:                                                 # the copies of an edge must stay apart
+            sub.remove_unreferenced_vertices()
+        else:
+            sub.merge_vertices(digits_vertex=5)
         if not sub.is_watertight:
             out['report'].append({'shell': si, 'skip': 'not watertight', 'tris': len(fs)}); continue
-        if sub.volume < 0:
+        neg = bool(sub.volume < 0)
+        if neg:
             sub.invert()
         if abs(sub.volume) <= min_vol:
             out['report'].append({'shell': si, 'skip': 'volume %.3f' % sub.volume}); continue
+        turned.append((np.array(sub.triangles, float), float(sub.volume), neg))
         S = Shell(np.asarray(sub.vertices, float), np.asarray(sub.faces, int), ang, flat)
-        S.regions(); fused = 0
+        S.regions(); fused = 0; pg = None; prims = []; mine = set()
+        if prim:                                                # true round shapes: their facets stay exactly as they are
+            try:
+                pg, prims = label(S)
+                mine = set() if pg is None else {int(r) for r in np.nonzero(pg >= 0)[0]}
+            except Exception as ex:
+                pg = None; out.setdefault('notes', []).append('shell %d: no shapes recognised (%s: %s)' % (si, type(ex).__name__, ex))
         if merge_flat > 0:
             import os
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             import mts_cyl
-            S.boundary_loops(); S.corners(); S.snap(); B = mts_cyl.Body(S.topology())   # face index = region
-            keep = {f for g in B.strips(log=[]) for f in g['faces']}
+            S.boundary_loops(); S.corners(); S.snap(); B = mts_cyl.Body(S.topology()); B.skip = mine    # face index = region
+            keep = {f for g in B.strips(log=[]) for f in g['faces']} | mine
             ef = B.efaces.values() if hasattr(B.efaces, 'values') else B.efaces
             caps = {f for fs_ in ef if set(fs_) & keep for f in fs_}                     # faces that border an arc
-            fused = S.merge(merge_ang, merge_flat, keep | caps)
-        S.boundary_loops(); S.corners(); res, shift = S.snap(max_shift=max(0.05, merge_flat))
-        b = S.topology(); vol, bad = check(b)
+            import mts_check
+            R0, n0, no = S.R, S.nreg, keep | caps
+            for _ in range(3):
+                old = {}; S.R, S.nreg = R0, n0; fused = S.merge(merge_ang, merge_flat, no, old)
+                S.boundary_loops(); S.corners(); res, shift = S.snap(max_shift=max(0.05, merge_flat)); b = S.topology()
+                X = {x[0] for x in mts_check.crossings(b, small=mts_check.SMALL)} if old else set()
+                X = {r_ for r_, g_ in old.items() if g_ in X} - no
+                if not X:                                     # (a fused face whose outline crosses itself stays in pieces)
+                    break
+                no = no | X
+            if pg is not None and old:
+                p2 = -np.ones(S.nreg, int)
+                for r_, g_ in enumerate(pg):
+                    if g_ >= 0:
+                        p2[old[r_]] = g_
+                pg = p2
+        else:
+            S.boundary_loops(); S.corners(); res, shift = S.snap(max_shift=max(0.05, merge_flat)); b = S.topology()
+        vol, bad = check(b)
+        if pg is not None and len(prims):
+            for f_, g_ in zip(b['F'], pg):
+                if g_ >= 0:
+                    f_['pg'] = int(g_)
+            b['prim'] = prims
         b['name'] = 'shell %d' % si
         out['bodies'].append(b)
         out['report'].append({'shell': si, 'tris': len(fs), 'faces': len(b['F']), 'edges': len(b['E']), 'verts': len(b['V']),
                               'mesh_vol': round(float(sub.volume), 3), 'brep_vol': round(float(vol), 3), 'bad_edges': bad,
                               'plane_res_mm': float('%.2g' % res), 'max_shift_mm': float('%.2g' % shift), 'fused': fused})
+    if len(turned) == len(out['bodies']) and 1 < len(turned) <= 400:
+        try:
+            R = [x for x in out['report'] if 'skip' not in x]
+            for i, j in pockets(turned).items():
+                R[i]['pocket_in'] = j                              # body numbers
+        except Exception as ex:
+            out['report'][0]['pockets'] = 'not checked (%s)' % ex
     return out
 
 
@@ -368,6 +543,6 @@ if __name__ == '__main__':
     ap.add_argument('--fuse-ang', type=float, default=3.0)
     a = ap.parse_args()
     o = run(a.mesh, a.ang, a.flat, merge_ang=a.fuse_ang, merge_flat=a.fuse)
-    json.dump(o, open(a.o, 'w'))
+    open(a.o, 'w').write(json.dumps(o))
     for r in o['report']:
         print(r)

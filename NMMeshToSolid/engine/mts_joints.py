@@ -105,18 +105,27 @@ def run(paths, gap=1.0, tol=2e-3, min_area=1.0):
     return out
 
 
+def lines(J):
+    """One readable line per joint."""
+    out = []
+    for r in J:
+        k = '~' + r['kind'] + ' (x%.0f)' % r['distinct'] if r.get('approx') else r['kind']
+        out.append('%-12s <-> %-12s %-28s gap %.2f (min %.2f) mm, contact %6.1f mm2  %s  eig %s' % (
+            r['a'], r['b'], k, r['gap_mm'], r['gap_min_mm'], r['contact_mm2'],
+            ('axis %s through %s' % (r['axis'], r['point'])) if 'axis' in r else ('centre %s' % r['centre'] if 'centre' in r else ''),
+            r['eig'][:4]))
+    return out
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('mesh', nargs='+'); ap.add_argument('-o'); ap.add_argument('--gap', type=float, default=1.0)
     ap.add_argument('--tol', type=float, default=2e-3)
     a = ap.parse_args()
     J = run(a.mesh, a.gap, a.tol)
-    for r in J:
-        if r.get('approx'):
-            r['kind'] = '~' + r['kind'] + ' (x%.0f)' % r['distinct']
-        print('%-12s <-> %-12s %-28s gap %.2f (min %.2f) mm, contact %6.1f mm2  %s  eig %s' % (
-            r['a'], r['b'], r['kind'], r['gap_mm'], r['gap_min_mm'], r['contact_mm2'],
-            ('axis %s through %s' % (r['axis'], r['point'])) if 'axis' in r else ('centre %s' % r['centre'] if 'centre' in r else ''),
-            r['eig'][:4]))
+    print('\n'.join(lines(J)))
     if a.o:
+        for r in J:
+            if r.get('approx'):
+                r['kind'] = '~' + r['kind'] + ' (x%.0f)' % r['distinct']
         json.dump(J, open(a.o, 'w'), indent=1)

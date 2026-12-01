@@ -7,6 +7,7 @@ libraries listed in requirements.txt.  This file finds that Python, and installs
     <data folder>/uv/        the uv tool (astral.sh/uv), downloaded from its GitHub releases
     <data folder>/python/    a Python of its own (does not touch any Python already on the computer)
     <data folder>/venv/      the libraries
+    <data folder>/numba/     the engine's inner loops as machine code (made once, on this computer)
     <data folder>/ready.txt  which requirements.txt the venv was made for
 
 data folder:  Mac      ~/Library/Application Support/NMMeshToSolid
@@ -50,9 +51,19 @@ def requirements():
     return os.path.join(HERE, 'requirements.txt')
 
 
+def fast():
+    """The libraries that only make it faster (numba). Not every computer has them; the engine runs without too."""
+    p = os.path.join(os.path.dirname(requirements()), 'requirements-fast.txt')
+    return p if os.path.isfile(p) else ''
+
+
 def _stamp():
-    with open(requirements(), 'rb') as f:
-        return hashlib.sha256(f.read().replace(b'\r\n', b'\n')).hexdigest()[:16]
+    h = hashlib.sha256()
+    for p in (requirements(), fast()):
+        if p:
+            with open(p, 'rb') as f:
+                h.update(f.read().replace(b'\r\n', b'\n'))
+    return h.hexdigest()[:16]
 
 
 def _venv_python(d=None):
@@ -86,7 +97,10 @@ def python():
 
 def clean_env():
     """Fusion's own Python settings must not leak into the engine's Python (it would load Fusion's modules)."""
-    return {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_', 'VIRTUAL_ENV', 'UV_'))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_', 'VIRTUAL_ENV', 'UV_', 'NUMBA_'))}
+    if not _dev_python():                                  # the add-in's own folder may be read-only, the data folder is not
+        env['NUMBA_CACHE_DIR'] = os.path.join(data_dir(), 'numba')
+    return env
 
 
 def _uv_name():
@@ -166,7 +180,7 @@ def _call(cmd, env, say, label, tick, timeout=1800):
 
 
 def install(say=lambda m: None, tick=lambda: None):
-    """Install the engine's Python and libraries into the data folder (a few minutes, about 300 MB).
+    """Install the engine's Python and libraries into the data folder (a few minutes, about 400 MB).
     say(text) reports the step, tick() is called about ten times a second (return False to stop).
     Safe to run again: a half-made install is replaced. Raises RuntimeError with a readable reason."""
     d = data_dir()
@@ -186,6 +200,14 @@ def install(say=lambda m: None, tick=lambda: None):
     _call([uv, 'pip', 'install', '--python', py, '--only-binary', ':all:', '-r', requirements()], env, say,
           'Downloading the libraries (numpy, scipy, trimesh ...); this is the long step ...', tick)
     _call([py, '-E', '-s', '-c', 'import ' + MODULES], clean_env(), say, 'Checking the libraries ...', tick, timeout=300)
+    try:                                                   # only for speed: without it everything still works, slower
+        shutil.rmtree(os.path.join(d, 'numba'), ignore_errors=True)
+        _call([uv, 'pip', 'install', '--python', py, '--only-binary', ':all:', '-r', fast()], env, say,
+              'Downloading the libraries that make it fast (numba) ...', tick)
+        _call([py, '-E', '-s', os.path.join(engine_dir(), 'mts_warm.py')], clean_env(), say,
+              'Getting the engine up to speed (once, about a minute) ...', tick, timeout=600)
+    except Exception:
+        pass
     shutil.rmtree(os.path.join(d, 'cache'), ignore_errors=True)
     with open(os.path.join(d, 'ready.txt'), 'w', encoding='utf-8') as f:
         f.write(_stamp())

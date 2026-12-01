@@ -7,9 +7,11 @@ cap plane square to the axis become true arcs. Faces/edges get extra keys read b
 
   python mts_cyl.py facets.json -o facets_cyl.json [--fold 2,40] [--tol 0.02]
 """
-import copy, sys, json, math, argparse
+import copy, pickle, sys, json, math, argparse
 from collections import defaultdict
 import numpy as np
+import mts_fast
+import mts_check
 
 
 DRAFT = 0.008                                                 # |n.a| of a drafted wall (0.46 deg)
@@ -20,6 +22,11 @@ TIGHT, LOOSE_COST = 0.015, 15               # mm: a clean tessellated arc fits t
 FITC = {}                                  # arc fits of one body, shared by the loose and the clean pass
 HINTS = []                                 # (o, a, r) of round walls this step had to leave faceted: mts_taper.py tries them
 ELL_END = 0.05                             # mm: an ellipse edge may not end further than this from its corner
+
+def _copy(b):
+    """Deep copy of a body (pickle is several times faster than copy.deepcopy on these nested lists)."""
+    return pickle.loads(pickle.dumps(b, -1))
+
 
 def _solve3(J, y):
     """Least squares for 3 unknowns by the normal equations; the slower SVD route only when they are near singular."""
@@ -35,6 +42,10 @@ def _solve3(J, y):
 
 def _circle2d(P):
     """Kasa fit + 3 Gauss-Newton steps; P (n,2). Returns c, r, max |d - r|."""
+    if mts_fast.HAVE:
+        ok, x, y, r, dev = mts_fast.circle2d(np.ascontiguousarray(P, float))
+        if ok:
+            return np.array([x, y]), r, dev
     P = np.asarray(P, float); m = P.mean(0); Q = P - m; n = len(Q)
     A = np.empty((n, 3)); A[:, :2] = 2 * Q; A[:, 2] = 1.0
     s = _solve3(A, (Q * Q).sum(1))
@@ -175,15 +186,19 @@ class Body:
         A strip = bands joined by parallel edges (normals perpendicular to them, fold 2..25 deg). A band is one face,
         or two triangles a fraction of a degree apart. Along each strip a DP picks the fewest arcs that cover the most
         bands, each arc within tol (and rel*r) of every corner; neighbouring arcs are refitted to meet exactly."""
-        V, E, F = self.V, self.E, self.F
+        V, E, F = self.V, self.E, self.F; skip = getattr(self, 'skip', ())
         N = [np.array(f['n']) for f in F]
         log = [] if log is None else log
+        fd = {}
+        e2 = [e for e, fs in self.efaces.items() if len(fs) > 1]
+        if e2:
+            Na = np.array(N, float); f12 = np.array([self.efaces[e][:2] for e in e2])
+            fd = dict(zip(e2, np.degrees(np.arccos(np.clip((Na[f12[:, 0]] * Na[f12[:, 1]]).sum(1), -1, 1))).tolist()))
         def fold_of(e):
-            f1, f2 = self.efaces[e][:2]
-            return math.degrees(math.acos(max(-1, min(1, N[f1] @ N[f2]))))
+            return fd[e]
         cand = {}
         for e, fs in self.efaces.items():
-            if len(fs) != 2 or fs[0] == fs[1] or len(F[fs[0]]['loops']) > 1 or len(F[fs[1]]['loops']) > 1:
+            if len(fs) != 2 or fs[0] == fs[1] or fs[0] in skip or fs[1] in skip or len(F[fs[0]]['loops']) > 1 or len(F[fs[1]]['loops']) > 1:
                 continue
             d = V[E[e][1]] - V[E[e][0]]; L = np.linalg.norm(d)
             if L < 1e-6:
@@ -285,6 +300,7 @@ class Body:
                             S=np.array([seam_pt(order[k], order[k + 1]) for k in range(n_ - 1)]).reshape(-1, 2),
                             fl=np.array([fold_of(between[frozenset((order[k], order[k + 1]))][0]) for k in range(n_ - 1)]),
                             cache=FITC.setdefault((fold, tol, rel, tuple(order)), {}))
+                  PR['args'] = tuple(np.ascontiguousarray(PR[x]) for x in ('P', 'off', 'C', 'Nn', 'coff', 'M', 'S', 'fl')) + (float(tol), float(rel), float(self.size))
               def arc_ok(i, k, fixed=()):                      # bands order[i:k]
                   if not len(fixed):
                       if (i, k) not in PR['cache']:
@@ -293,6 +309,10 @@ class Body:
                       return dict(f_) if f_ else None
                   return arc_ok_(i, k, fixed)
               def arc_ok_(i, k, fixed=()):
+                  if mts_fast.HAVE and not len(fixed):
+                      st, cx, cy, r, dev, sg, sweep = mts_fast.arc_run(i, k, *PR['args'])
+                      if st >= 0:
+                          return {'c': np.array([cx, cy]), 'r': r, 'dev': dev, 'convex': bool(sg > 0), 'sweep': sweep} if st else None
                   off = PR['off']; P = PR['P'][off[i]:off[k]]
                   if len(P) < 4:
                       return None
@@ -474,7 +494,9 @@ def apply(b, groups, log):
         for L in f['loops']:
             for e, o in L:
                 efaces[e].append(fi)
-    newF, drop, arcs, runs_of_edge = [], set(), {}, {}
+    newF, drop, runs_of_edge = [], set(), {}
+    arcs = {int(k): m for k, m in b.get('C', {}).items()}     # curves of an earlier pass stay (the fine pass runs on its result)
+    old = lambda h: any(q in F[h] for q in ('cyl', 'cone', 'torus', 'sphere', 'nurbs'))   # already round: its 'n' is an axis, not a cap
     # two arcs meeting along a seam that is not a straight line along both axes (fillet corners, crossing holes)
     # cannot both become cylinders: keep the bigger one, the smaller stays facets (its facets are then a plane cut)
     gof = {f: gi for gi, g in enumerate(groups) for f in g['faces']}
@@ -491,6 +513,8 @@ def apply(b, groups, log):
                         a1, a2 = g['a'], groups[gj]['a']
                         if not (abs(a1 @ a2) > 0.9995 and abs(d @ a1) > 0.999):
                             clash.add((min(gi, gj), max(gi, gj)))
+    for k, g in enumerate(groups):
+        g['k'] = k                                            # its place in the list that came in
     size = lambda k: (len(groups[k]['faces']), groups[k]['sweep'], k)
     gone = set()
     while clash:
@@ -506,7 +530,7 @@ def apply(b, groups, log):
     fin = []
     for g in groups:                                          # final axis: exactly along the first cap normal
         G = set(g['faces']); a = g['a']; o = g['o']
-        caps = sorted({h for f in G for L in F[f]['loops'] for e, _ in L for h in efaces[e] if h not in G and abs(N[h] @ a) > 0.999})
+        caps = sorted({h for f in G for L in F[f]['loops'] for e, _ in L for h in efaces[e] if h not in G and not old(h) and abs(N[h] @ a) > 0.999})
         oc = o + ((V[g['verts']].mean(0) - o) @ a) * a      # pivot on the axis at the part itself, not at the origin
         if caps:
             a = N[caps[0]] * np.sign(N[caps[0]] @ a)
@@ -520,10 +544,22 @@ def apply(b, groups, log):
                 for e, _ in L:
                     for x in E[e]:
                         vg[x].add(gi)
+    oc_ = defaultdict(set)                                    # corner -> cylinders of an earlier pass
+    for fi, f in enumerate(F):
+        if 'cyl' in f:
+            for L in f['loops']:
+                for e, _ in L:
+                    for x in E[e]:
+                        if x in vg:
+                            oc_[x].add(fi)
     for x, gs_ in vg.items():
-        if len(gs_) != 2:
+        if len(gs_) == 1 and len({tuple(np.round([*F[h]['cyl']['o'], F[h]['cyl']['r']], 4)) for h in oc_.get(x, ())}) == 1:
+            (o1, a1, r1), k_ = fin[next(iter(gs_))], F[next(iter(oc_[x]))]['cyl']
+            o2, a2, r2 = np.array(k_['o']), np.array(k_['a']), k_['r']
+        elif len(gs_) == 2:
+            i, j = sorted(gs_); (o1, a1, r1), (o2, a2, r2) = fin[i], fin[j]
+        else:
             continue
-        i, j = sorted(gs_); (o1, a1, r1), (o2, a2, r2) = fin[i], fin[j]
         if abs(a1 @ a2) < 0.9995:
             continue
         u, v = _frame(a1); c1 = np.array([o1 @ u, o1 @ v]); c2 = np.array([o2 @ u, o2 @ v]); p = np.array([V[x] @ u, V[x] @ v])
@@ -599,6 +635,11 @@ def apply(b, groups, log):
             d = V[E[e][1]] - V[E[e][0]]; d /= np.linalg.norm(d)
             if h is not None and h in allG:
                 return None if abs(d @ a) > 0.999 and abs(fin[gof[h]][1] @ a) > 0.9995 else 'bad'
+            if e in arcs:
+                return 'bad'
+            if h is not None and old(h):                      # next to a cylinder of the earlier pass: straight seam only
+                return None if 'cyl' in F[h] and abs(d @ a) > 0.999 and abs(np.array(F[h]['cyl']['a']) @ a) > 0.9995 and \
+                    all(x in lock for x in E[e]) else 'bad'
             if h is not None and abs(N[h] @ a) > 0.999:
                 return ('c', h)
             if abs(d @ a) > 0.999:
@@ -626,7 +667,7 @@ def apply(b, groups, log):
         for loop, ks in zip(pieces, kinds):
             for (e, oo), k in zip(loop, ks):
                 others = [h for h in efaces[e] if h not in G]
-                if k is None and others and others[0] not in allG:
+                if k is None and others and others[0] not in allG and not old(others[0]):
                     for x in E[e]:
                         wall[x] = others[0]
         vs = {x for loop in pieces for e, _ in loop for x in E[e]}
@@ -732,7 +773,7 @@ def apply(b, groups, log):
         for pk in sorted(set(piece_of_loop)):
             loops_ = sorted((lp for lp, q_ in zip(pieces, piece_of_loop) if q_ == pk), key=len, reverse=True)
             newF.append(({'o': o.tolist(), 'n': a.tolist(), 'loops': loops_, 'area': 0.0,
-                          'cyl': {'o': o.tolist(), 'a': a.tolist(), 'r': r}, 'rev': not g['convex']}, gi))
+                          'cyl': {'o': o.tolist(), 'a': a.tolist(), 'r': r}, 'rev': not g['convex'], 'grp': g['k']}, gi))
         drop |= G
         log.append('arc %d: %d facets -> %d cylinder face%s, r %.3f mm, %s, %.0f deg, corners moved <= %.3f mm' % (
             gi, len(G), m, '' if m == 1 else 's', r, 'convex' if g['convex'] else 'concave', g['sweep'], mv))
@@ -767,6 +808,46 @@ def apply(b, groups, log):
     return out
 
 
+def put(b, groups, log):
+    """apply(), but a cylinder that makes the outline of a face cross itself stays faceted (the smallest one first)."""
+    groups = list(groups); n = len(log); extra = []; Y = None
+    for _ in range(40):
+        del log[n:]; log += extra
+        nb = apply(_copy(b), groups, log); F = nb['F']
+        made = [i for i, f in enumerate(F) if 'grp' in f]; X = mts_check.crossings(nb, mts_check.around(nb, made), small=mts_check.SMALL, near=mts_check.NEAR) if made else []
+        if X:
+            use = defaultdict(set)
+            for i in made:
+                for L in F[i]['loops']:
+                    for e, _ in L:
+                        use[('e', e)].add(F[i]['grp'])
+                        for x in nb['E'][e]:
+                            use[('v', x)].add(F[i]['grp'])
+            if Y is None:                                     # what crossed before is not the fault of a cylinder
+                Y = mts_check.crossings(b, small=mts_check.SMALL, near=mts_check.NEAR); VY = np.array([b['V'][x] for y in Y for e in y[1:3] for x in b['E'][e]], float).reshape(-1, 3)
+            bad = set()
+            for fi, e1, e2, w in X:
+                if len(VY) and all(np.linalg.norm(VY - nb['V'][x], axis=1).min() < 1e-3 for e in (e1, e2) for x in nb['E'][e]):
+                    continue
+                c = use[('e', e1)] | use[('e', e2)] | ({F[fi]['grp']} if 'grp' in F[fi] else set()) or \
+                    set().union(*(use[('v', x)] for e in (e1, e2) for x in nb['E'][e]))
+                if c:
+                    bad.add((min(c, key=lambda k: (sum(b['F'][f].get('area', 0.0) for f in groups[k]['faces']), k)), round(w, 3)))
+            if bad:
+                for k in sorted({k for k, _ in bad}):
+                    g = groups[k]; HINTS.append((g['o'], g['a'], g['r']))
+                    extra.append('arc r %.3f: the outline of a face would cross itself by %.3f mm, kept faceted' % (g['r'], max(w for q, w in bad if q == k)))
+                groups = [g for k, g in enumerate(groups) if k not in {k for k, _ in bad}]
+                if not groups:
+                    del log[n:]; log += extra
+                    return b
+                continue
+        break
+    for f in nb['F']:
+        f.pop('grp', None)
+    return nb
+
+
 def run(J, tol=0.08, rel=0.03):
     rep = []
     for bi, b in enumerate(J['bodies']):
@@ -777,8 +858,8 @@ def run(J, tol=0.08, rel=0.03):
         for tight in (False, True):
             global TIGHT
             TIGHT = 0.015 if tight else tol
-            B = Body(copy.deepcopy(b)); log = []; gs = B.strips(tol=tol, rel=rel, log=log)
-            nb = apply(copy.deepcopy(b), gs, log) if gs else b
+            B = Body(_copy(b)); log = []; gs = B.strips(tol=tol, rel=rel, log=log)
+            nb = put(b, gs, log) if gs else b
             kept = sum('kept faceted' in l for l in log)
             if best is None or (kept, len(nb['F'])) < best[0]:
                 best = ((kept, len(nb['F'])), nb, log)
@@ -789,10 +870,10 @@ def run(J, tol=0.08, rel=0.03):
         # pass because a fine fold limit everywhere breaks up small arcs.
         try:
             TIGHT = tol; FITC.clear()
-            B2 = Body(copy.deepcopy(J['bodies'][bi])); log2 = []; g2 = B2.strips(fold=(0.6, 25.0), tol=tol, rel=rel, log=log2)
+            B2 = Body(_copy(J['bodies'][bi])); log2 = []; g2 = B2.strips(fold=(0.6, 25.0), tol=tol, rel=rel, log=log2)
             g2 = [g for g in g2 if len(g['faces']) >= 12]
             if g2:
-                n2 = len(log2); nb2 = apply(copy.deepcopy(J['bodies'][bi]), g2, log2)
+                n2 = len(log2); nb2 = put(J['bodies'][bi], g2, log2)
                 if len(nb2['F']) < len(J['bodies'][bi]['F']):
                     J['bodies'][bi] = nb2; log = log + ['fine pass: ' + l for l in log2[n2:] if l.startswith('arc ')]
         except Exception as ex:
@@ -814,7 +895,7 @@ if __name__ == '__main__':
     a = ap.parse_args()
     J = json.load(open(a.facets))
     if a.o:
-        J = run(J, a.tol, a.rel); json.dump(J, open(a.o, 'w')); print('\n'.join(J['cyl_report'])); sys.exit()
+        J = run(J, a.tol, a.rel); open(a.o, 'w').write(json.dumps(J)); print('\n'.join(J['cyl_report'])); sys.exit()
     for bi, b in enumerate(J['bodies']):
         B = Body(b)
         for g in B.strips(tol=a.tol, rel=a.rel):

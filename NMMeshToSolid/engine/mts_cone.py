@@ -9,6 +9,7 @@ arcs, inner facet corners disappear, full rings are split into sectors.  Anythin
 import sys, json, math, argparse
 from collections import defaultdict
 import numpy as np
+import mts_check
 
 TOL, MOVE = 0.03, 0.10                                        # mm: fit of corners to the cone / largest corner move
 
@@ -289,6 +290,9 @@ def one(b, o, a, r, log, TOL=TOL):
         nbod = dict(b, V=[[round(float(c), 7) for c in V2[x]] for x in uv], E=[[vm[E2[e][0]], vm[E2[e][1]]] for e in ue],
                     C={str(em[int(e)]): m for e, m in C2_.items() if int(e) in em},
                     F=[dict(f, loops=[[[em[e], bool(oo)] for e, oo in L] for L in f['loops']]) for f in F2])
+        why = mts_check.worse(b, G, nbod, range(len(F2) - len(newF), len(F2)))
+        if why:
+            log.append('%s: %s, kept faceted' % (tag, why)); continue
         log.append('%s: %d facets -> %d cone face%s, r %.3f / %.3f, corners moved <= %.3f mm' % (
             tag, len(G), len(newF), 's' if len(newF) > 1 else '', Rl[0], Rl[1], mv))
         return nbod
@@ -325,4 +329,4 @@ def run(J):
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('body'); ap.add_argument('-o', required=True)
-    a = ap.parse_args(); J = run(json.load(open(a.body))); json.dump(J, open(a.o, 'w')); print('\n'.join(J['cone_report']))
+    a = ap.parse_args(); J = run(json.load(open(a.body))); open(a.o, 'w').write(json.dumps(J)); print('\n'.join(J['cone_report']))

@@ -5,7 +5,7 @@ Three free add-ins for Autodesk Fusion, made for a hobby CNC router.
 | Add-in | What it does | Where in Fusion |
 |---|---|---|
 | **NMJoinery** | Finger joints, tab & slot and mortise & tenon between boards, as editable timeline features with dogbones / T-bones for your bit. Also **NM Drawer** (a whole drawer or bank of drawers in one dialog, with a drawer face inset or overlay), **NM Cabinet** (a whole frameless cabinet with drawers, doors and shelves) and **NM Lay Flat** (flat copies of the boards for CAM). | Solid > Modify > NM Joint; Solid > Create |
-| **NMMeshToSolid** | **Mesh to Solid**: one click turns a mesh body (STL / OBJ / 3MF) into a real, editable solid: faceted pins, holes and arcs become true cylinders, chamfers become cones, rounded and chamfered edges become real fillets and chamfers, and the result is checked against the mesh. **NM-MeshtoSketch**: cut the mesh with a plane (drag, tilt, several cuts at once) and get the section as a sketch of true lines, arcs and circles with round sizes, auto-dimensioned. Needs a one-time set-up at first use (see below). | Solid > Create; Mesh > Modify |
+| **NMMeshToSolid** | **Mesh to Solid**: one click turns a mesh body (STL / OBJ / 3MF) into a real, editable solid: faceted pins, holes and arcs become true cylinders, chamfers become cones, rounded and chamfered edges become real fillets and chamfers, sculpted shapes become a solid with smooth curved faces, and the result is checked against the mesh. It calculates beside Fusion, so you can go on working. **NM-MeshtoSketch**: cut the mesh with a plane (drag, tilt, several cuts at once) and get the section as a sketch of true lines, arcs and circles with round sizes, auto-dimensioned. Needs a one-time set-up at first use (see below). | Solid > Create; Mesh > Modify |
 | **RotaryUnwrap** | Flatten for Rotary: unrolls a round part into a flat strip for normal 3-axis toolpaths, plus `wrap_y_to_a.py` that turns the posted program into rotary (A-axis) moves. Made for an Avid CNC rotary with Mach4. | Solid > Modify > Flatten for Rotary |
 
 ## Install (Mac or Windows)
@@ -32,7 +32,7 @@ Then restart Fusion. That line installs NMJoinery. For another add-in put its na
 
 **NMMeshToSolid, first use:** its calculations need numpy, scipy and a few more libraries that Fusion does not
 have. The first time you click one of its commands it asks to install its engine (a Python of its own with those
-libraries: about 300 MB, a few minutes, one time). Everything goes into one folder
+libraries: about 400 MB, a few minutes, one time). Everything goes into one folder
 (`~/Library/Application Support/NMMeshToSolid` on a Mac, `%LOCALAPPDATA%\NMMeshToSolid` on Windows); delete that
 folder to remove it. Version 0.1 was made and tested on a Mac; Windows has not been tried yet.
 

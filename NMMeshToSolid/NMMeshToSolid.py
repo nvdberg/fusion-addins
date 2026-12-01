@@ -15,6 +15,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import mts_setup  # noqa: E402
 import mts_core  # noqa: E402
+import mts_job  # noqa: E402
 
 app = adsk.core.Application.get()
 ui = app.userInterface
@@ -38,13 +39,13 @@ def install_engine():
     """Download the engine's own Python and libraries, with a progress window. True when it is ready."""
     pd = ui.createProgressDialog()
     pd.isCancelButtonShown = True
-    pd.show('Mesh to Solid: one-time set-up', 'Starting ...', 0, 5, 0)
+    pd.show('Mesh to Solid: one-time set-up', 'Starting ...', 0, 7, 0)
     n = [0]
 
     def say(m):
         n[0] += 1
         pd.message = m + '\n(takes a few minutes; Fusion waits meanwhile)'
-        pd.progressValue = min(n[0], 5)
+        pd.progressValue = min(n[0], 7)
         adsk.doEvents()
 
     def tick():
@@ -67,7 +68,7 @@ def ensure_engine(again=True):
         return False
     B = adsk.core.MessageBoxButtonTypes
     r = ui.messageBox('Mesh to Solid needs its calculation engine: a Python of its own with numpy, scipy and a few '
-                      'more libraries.\n\nInstall it now? One time only: about 300 MB to download, a few minutes. '
+                      'more libraries.\n\nInstall it now? One time only: about 400 MB on disk, a few minutes. '
                       'It goes into one folder of its own and changes nothing else on this computer:\n%s\n\n'
                       'Nothing about you or your designs is sent.' % mts_setup.data_dir(),
                       'Mesh to Solid: one-time set-up', B.YesNoButtonType)
@@ -381,39 +382,14 @@ class Execute(adsk.core.CommandEventHandler):
 
 
 def do_solid(meshes, smooth=True, round_=True, hide=True):
-    """One click: every picked mesh body -> solid bodies. Also callable from a script. Returns (bodies, summary, report)."""
-    bodies, rep, tot = [], [], {}
-    for m in meshes:
-        made, r = mts_core.facets_to_solid(m, fuse=0.05 if smooth else 0.0, cyl=round_, cone=round_)
-        bodies += made; rep += ['== %s ==' % m.name] + r
-        for k, v in mts_core.facets_to_solid.last.items():
-            tot[k] = max(tot.get(k, 0), v, key=abs) if k in ('worst_vol_pct', 'smooth_worst_mm') else tot.get(k, 0) + v
-        if hide and made and mts_core.facets_to_solid.last['failed'] == 0:
-            try:
-                m.isLightBulbOn = False
-            except Exception:
-                pass
-    path = os.path.join(mts_core.WORK, 'last_report.txt')
-    open(path, 'w').write('\n'.join(rep))
-    s = ['%d of %d shell(s) are solid bodies.' % (tot.get('solid', 0), tot.get('shells', 0)),
-         '%d faces: %d true cylinder faces, %d cone faces, %d fillet / ball faces.' % (tot.get('faces', 0), tot.get('cyl', 0), tot.get('cone', 0), tot.get('torus', 0)),
-         'Largest volume difference to the mesh: %+.3f %%.' % tot.get('worst_vol_pct', 0)]
-    if tot.get('smooth_patches'):
-        s.append('Sculpted mesh: %d smooth curved patches, at most %.2f mm from the mesh.' % (tot['smooth_patches'], tot['smooth_worst_mm']))
-    if tot.get('fillets') or tot.get('chamfers'):
-        s.append('%d true fillet(s) and %d true chamfer(s) made as real Fusion features.' % (tot.get('fillets', 0), tot.get('chamfers', 0)))
-    if tot.get('blend'):
-        s.append('%d free-form blend area(s) made into smooth fitted faces.' % tot['blend'])
-    if tot.get('kept_faceted'):
-        s.append('%d curved area(s) still faceted (%d small flat faces): no smooth face fits them closely enough.' % (tot['kept_faceted'], tot.get('facet_faces', 0)))
-    if tot.get('fallback'):
-        s.append('%d shell(s): round faces did not hold, exact flat faces used.' % tot['fallback'])
-    if tot.get('failed'):
-        s.append('%d shell(s) FAILED, the mesh is left visible.' % tot['failed'])
-    if tot.get('joints'):
-        s.append('%d moving joint(s) found (see report).' % tot['joints'])
-    s.append('%.0f s. Full report: %s' % (tot.get('seconds', 0), path))
-    return bodies, '\n'.join(s), rep
+    """One click, waiting for the result (scripts; the dialog hands the work to mts_job). Returns (bodies, summary, report)."""
+    prog = mts_core.Progress('Mesh to Solid: ' + (meshes[0].name if len(meshes) == 1 else '%d meshes' % len(meshes)))
+    try:
+        with mts_core.Awake():
+            mts_core._tidy_work()
+            return mts_core.drive(mts_core.solid_steps(meshes, smooth, round_, hide, prog), prog)
+    finally:
+        prog.hide()
 
 
 class SolidCreated(adsk.core.CommandCreatedEventHandler):
@@ -430,7 +406,7 @@ class SolidCreated(adsk.core.CommandCreatedEventHandler):
             i.addBoolValueInput('hide', 'Hide the mesh afterwards', True, '', True)
             i.addTextBoxCommandInput('info', '', 'Pick the mesh and press OK. Faceted pins, holes and arcs become true '
                                      'cylinders, chamfers become cones, flat areas become single faces. Every solid is '
-                                     'checked against the mesh volume.', 4, True)
+                                     'checked against the mesh volume.<br>The work is done outside Fusion: you can carry on meanwhile.', 5, True)
             h = SolidExecute(); cmd.execute.add(h); handlers.append(h)
         except Exception:
             ui.messageBox('Mesh to Solid failed to open:\n' + traceback.format_exc())
@@ -441,20 +417,38 @@ class SolidExecute(adsk.core.CommandEventHandler):
         try:
             if not ensure_engine():
                 return
-            importlib.reload(mts_core)
+            global mts_job
+            if not mts_job.busy():                            # the newest engine code, unless a conversion is running on the old one
+                mts_job.stop()
+                importlib.reload(mts_core)
+                mts_job = importlib.reload(mts_job)
+                mts_job.start(log)
             i = args.command.commandInputs
             sel = i.itemById('mesh')
             meshes = [sel.selection(k).entity for k in range(sel.selectionCount)]
-            _, summary, _ = do_solid(meshes, i.itemById('smooth').value, i.itemById('round').value, i.itemById('hide').value)
-            ui.messageBox(summary, 'Mesh to Solid')
+            mts_job.launch(meshes, i.itemById('smooth').value, i.itemById('round').value, i.itemById('hide').value)
         except RuntimeError as ex:
             ui.messageBox(str(ex), 'Mesh to Solid')
         except Exception:
             ui.messageBox('Mesh to Solid failed:\n' + traceback.format_exc())
 
 
+def _heal():
+    """Fusion's script connection can leave an output stream that calls itself (every print, and every later script, then
+    fails with RecursionError): put the real stream back."""
+    for n in ('stdout', 'stderr'):
+        try:
+            getattr(sys, n).flush()
+        except RecursionError:
+            setattr(sys, n, getattr(sys, '__%s__' % n) or open(os.devnull, 'w'))
+            log('%s was broken, put back' % n)
+        except Exception:
+            pass
+
+
 def run(context):
     try:
+        _heal()
         d = ui.commandDefinitions.itemById(CMD_ID)
         if d:
             d.deleteMe()
@@ -480,6 +474,7 @@ def run(context):
             pn = ui.allToolbarPanels.itemById(pid)
             if pn and not pn.controls.itemById(SOLID_ID):
                 pn.controls.addCommand(d2).isPromoted = (pid == PANEL_ID)
+        mts_job.start(log)
         log('started')
         try:
             import mts_update
@@ -491,6 +486,10 @@ def run(context):
 
 
 def stop(context):
+    try:
+        mts_job.stop()
+    except Exception:
+        log(traceback.format_exc())
     try:
         import mts_update
         mts_update.stop_('NMMeshToSolid')

@@ -22,9 +22,11 @@ faceted, body untouched) if a corner would move more than MOVE or a neighbour wo
 
   python mts_torus.py body_taper.json -o body_torus.json
 """
-import sys, json, math, argparse, copy
+import sys, json, math, argparse, copy, pickle
 from collections import defaultdict, Counter
 import numpy as np
+import mts_fast
+import mts_check
 from scipy.optimize import least_squares
 from scipy.interpolate import make_interp_spline, CubicSpline
 
@@ -61,6 +63,7 @@ class Tor:
     def __init__(s, o, a, tc, R, r, sg, s0=0.0):
         s.o, s.a, s.tc, s.R, s.r, s.sg, s.s0 = o, a, float(tc), float(R), float(r), sg, s0
         s.u, s.v = frame(a)
+        s._c = None
 
     def coords(s, P):
         d = np.atleast_2d(P) - s.o; x = d @ s.u; y = d @ s.v; rho = np.hypot(x, y)
@@ -73,6 +76,24 @@ class Tor:
 
     def X(s, phi, th):
         return s.o + (s.tc + s.r * math.sin(th)) * s.a + (s.R + s.r * math.cos(th)) * (math.cos(phi) * s.u + math.sin(phi) * s.v)
+
+    def X3(s, phi, th):
+        """X(phi, th) as three plain numbers (the corner solver calls this millions of times)."""
+        c = s._c
+        if c is None:
+            c = s._c = tuple(float(x) for x in (*s.o, *s.a, *s.u, *s.v))
+        w = s.tc + s.r * math.sin(th); q = s.R + s.r * math.cos(th); cp = math.cos(phi); sp = math.sin(phi)
+        return (c[0] + w * c[3] + q * (cp * c[6] + sp * c[9]), c[1] + w * c[4] + q * (cp * c[7] + sp * c[10]),
+                c[2] + w * c[5] + q * (cp * c[8] + sp * c[11]))
+
+    def pk(s):
+        """(o, a, u, v, tc, R, r) for the compiled corner / edge solvers."""
+        return np.array([*s.o, *s.a, *s.u, *s.v, s.tc, s.R, s.r], float)
+
+    def Xs(s, phi, th):
+        """X for arrays of angles."""
+        w = s.tc + s.r * np.sin(th); q = s.R + s.r * np.cos(th)
+        return s.o + np.outer(w, s.a) + np.outer(q * np.cos(phi), s.u) + np.outer(q * np.sin(phi), s.v)
 
     def nrm(s, phi, th):
         return s.sg * (math.cos(th) * (math.cos(phi) * s.u + math.sin(phi) * s.v) + math.sin(th) * s.a)
@@ -88,6 +109,21 @@ def fit(P, Cn, Nn, K, cons=None, sphere=False):
     cons = cons or {}
     d = P - K.o; t = d @ K.a; rho = np.linalg.norm(d - np.outer(t, K.a), axis=1)
     dc = Cn - K.o; tq = dc @ K.a; rq = np.linalg.norm(dc - np.outer(tq, K.a), axis=1); na = Nn @ K.a
+
+    if mts_fast.HAVE:                                         # compiled, exact derivatives
+        M = np.zeros((3, 3)); k = np.zeros(3); n = 1; M[0, 0] = 1.0; x0 = [K.r]
+        if 'tp' in cons:
+            k[1] = cons['tp'][0]; M[1, 0] = -cons['tp'][1]
+        else:
+            M[1, n] = 1.0; n += 1; x0.append(K.tc)
+        if sphere:
+            pass
+        elif 'rc' in cons:
+            k[2] = cons['rc'][0]; M[2, 0] = -cons['rc'][1]
+        else:
+            M[2, n] = 1.0; n += 1; x0.append(K.R)
+        x = mts_fast.tor_fit(np.array(x0, float), M, k, rho, t, rq, tq, na, float(K.sg)); r, tc, R = M[:, :n] @ x + k
+        return Tor(K.o, K.a, float(tc), float(R), abs(float(r)), K.sg, K.s0)
 
     def unpack(x):
         r = x[0]; i = 1
@@ -120,6 +156,8 @@ class Body:
             if e in s.ef:
                 s.inc[i].add(e); s.inc[j].add(e)
         s._fv = {}
+        s._sr = {}
+        s._sk = {}
 
     def plane(s, fi):
         f = s.F[fi]
@@ -136,6 +174,52 @@ class Body:
         if fi not in s._fv:
             s._fv[fi] = sorted({x for L in s.F[fi]['loops'] for e, _ in L for x in s.E[e]})
         return s._fv[fi]
+
+    def sr(s, g):
+        """sres for face g as a function of three plain numbers (x, y, z)."""
+        fn = s._sr.get(g)
+        if fn is not None:
+            return fn
+        f = s.F[g]; hyp = math.hypot; sq = math.sqrt
+        if 'cyl' in f or 'cone' in f or 'torus' in f:
+            k = f.get('cyl') or f.get('cone') or f.get('torus')
+            ox, oy, oz = (float(x) for x in k['o']); ax, ay, az = (float(x) for x in k['a'])
+            if 'cyl' in f:
+                r = float(k['r'])
+                def fn(x, y, z):
+                    dx = x - ox; dy = y - oy; dz = z - oz; t = dx * ax + dy * ay + dz * az
+                    dx -= t * ax; dy -= t * ay; dz -= t * az
+                    return sq(dx * dx + dy * dy + dz * dz) - r
+            elif 'cone' in f:
+                r = float(k['r']); tn = math.tan(k['half']); cs = math.cos(k['half'])
+                def fn(x, y, z):
+                    dx = x - ox; dy = y - oy; dz = z - oz; t = dx * ax + dy * ay + dz * az
+                    dx -= t * ax; dy -= t * ay; dz -= t * az
+                    return (sq(dx * dx + dy * dy + dz * dz) - r - tn * t) * cs
+            else:
+                R = float(k['R']); r = float(k['r'])
+                def fn(x, y, z):
+                    dx = x - ox; dy = y - oy; dz = z - oz; t = dx * ax + dy * ay + dz * az
+                    dx -= t * ax; dy -= t * ay; dz -= t * az
+                    return hyp(sq(dx * dx + dy * dy + dz * dz) - R, t) - r
+        elif 'sphere' in f:
+            ox, oy, oz = (float(x) for x in f['sphere']['o']); r = float(f['sphere']['r'])
+            def fn(x, y, z):
+                dx = x - ox; dy = y - oy; dz = z - oz
+                return sq(dx * dx + dy * dy + dz * dz) - r
+        else:
+            ox, oy, oz = (float(x) for x in f['o']); nx, ny, nz = (float(x) for x in s.N[g])
+            def fn(x, y, z):
+                return (x - ox) * nx + (y - oy) * ny + (z - oz) * nz
+        s._sr[g] = fn
+        return fn
+
+    def sk(s, g):
+        """Surface of face g packed for the compiled solvers."""
+        k = s._sk.get(g)
+        if k is None:
+            k = s._sk[g] = mts_fast.pack(s.F[g], s.N[g])
+        return k
 
     def sres(s, g, P):
         """Distance of point P from the surface of face g."""
@@ -173,6 +257,18 @@ def gverts(B, G):
 
 def grow(B, s, K, tol=TOL):
     F, N, V = B.F, B.N, B.V
+    if mts_fast.HAVE:                                         # compiled flood (same tests as ok() below)
+        fa = getattr(B, '_fa', None)
+        if fa is None:
+            fa = B._fa = mts_fast.arrays(B)
+        k = fa['pos'].get(s)
+        if k is None:
+            return set()
+        fa['stamp'] += 1
+        r = mts_fast.tor_grow(k, fa['ap'], fa['adj'], fa['seen'], fa['stamp'], fa['PV'], fa['vst'], fa['vf'], fa['MP'], fa['mst'],
+                              fa['mf'], fa['C'], fa['N'], np.ascontiguousarray(K.o, float), np.ascontiguousarray(K.a, float), K.u, K.v,
+                              float(K.tc), float(K.R), float(K.r), float(K.sg), float(K.s0), float(tol))
+        return set(fa['ids'][r].tolist())
 
     def ok(g):
         if not B.flat(g) or abs(N[g] @ K.a) > 0.9995:
@@ -199,9 +295,15 @@ def grow(B, s, K, tol=TOL):
     return G
 
 
-def find(B, done):
-    """Yield (group, torus, how) for every fillet-like group of facets not yet looked at."""
-    F, N, V = B.F, B.N, B.V; found = []; axes = known_axes(B)
+def _akey(x):
+    return (tuple(np.round(x[0], 4)), tuple(np.round(x[1], 3)))
+
+
+def find(B, st):
+    """Yield (group, torus, how) for every fillet-like group of facets not yet looked at.
+    st = {'done', 'found', 'axes'}: carried from body to body by run_body, so that after a conversion only the facets
+    near it (and facets a new axis fits) are looked at again."""
+    F, N, V = B.F, B.N, B.V; done, found = st['done'], st['found']; axes = known_axes(B)
     flat = [i for i in range(len(F)) if B.flat(i)]
     if not flat or not axes:
         return
@@ -213,6 +315,11 @@ def find(B, done):
         d = cen - o; t = d @ a; rad = d - np.outer(t, a); rho = np.linalg.norm(rad, axis=1); er = rad / np.maximum(rho, 1e-9)[:, None]
         nt = N @ a; nr = (N * er).sum(1); ntan = (N * np.cross(a, er)).sum(1)
         pre.append((fl & (np.abs(ntan) < 0.03) & (rho > 0.05) & (np.abs(nt) < 0.9995), t, rho, nt, nr))
+    if st['axes'] is not None:
+        for x, pr in zip(axes, pre):
+            if _akey(x) not in st['axes']:
+                done -= set(np.flatnonzero(pr[0]).tolist())
+    st['axes'] = {_akey(x) for x in axes}
 
     def refine(s, K):
         G = grow(B, s, K); tol = TOL
@@ -379,23 +486,16 @@ def convert(B, G, K, how):
         lat[g] = out
         return out
 
+    pk = K.pk(); none = np.zeros(0)
+
+    def lats(g):
+        ls = latitude(g)
+        return none if ls is None else np.array(ls, float)
+
     def hit(g, phi, tg):
         """s along the meridian circle at angle phi where it meets the surface of face g (root nearest tg), or None."""
-        ls = latitude(g)
-        if ls is not None:
-            return min((tg + math.remainder(c - tg, 2 * math.pi) for c in ls), key=lambda x: abs(x - tg))
-        s = tg; h = 1e-6
-        for _ in range(30):
-            r = B.sres(g, K.X(phi, s))
-            if abs(r) < 1e-12:
-                return s
-            d = (B.sres(g, K.X(phi, s + h)) - B.sres(g, K.X(phi, s - h))) / (2 * h)
-            if abs(d) < 0.02 * K.r:                           # (nearly) touching: no clean crossing
-                return None
-            s -= r / d
-            if abs(s - tg) > 1.0:
-                return None
-        return s if abs(B.sres(g, K.X(phi, s))) < 1e-10 else None
+        x = float(mts_fast.tor_hit(*B.sk(g), pk, lats(g), float(phi), float(tg)))
+        return None if x != x else x
 
     # directed boundary (the way the cone facets walk it) -> closed loops
     nxt = {}
@@ -453,19 +553,8 @@ def convert(B, G, K, how):
     newpos = {}; PHn = {}; Tn = {}
 
     def solve2(g1, g2, phi, t):
-        for _ in range(25):
-            r = np.array([B.sres(g1, K.X(phi, t)), B.sres(g2, K.X(phi, t))])
-            if np.abs(r).max() < 1e-11:
-                return phi, t
-            h = 1e-6
-            J = np.array([[(B.sres(g, K.X(phi + h, t)) - B.sres(g, K.X(phi - h, t))) / (2 * h),
-                           (B.sres(g, K.X(phi, t + h)) - B.sres(g, K.X(phi, t - h))) / (2 * h)] for g in (g1, g2)])
-            if abs(np.linalg.det(J)) < 1e-9:
-                return None
-            dx = np.linalg.solve(J, -r); phi += dx[0]; t += dx[1]
-            if abs(dx[1]) > 0.5 or abs(dx[0]) > 0.5:
-                return None
-        return None
+        ok, p, x = mts_fast.tor_solve2(*B.sk(g1), *B.sk(g2), pk, float(phi), float(t))
+        return (float(p), float(x)) if ok else None
 
     def square(g):
         return B.plane(g) and abs(B.N[g] @ K.a) > 0.9999
@@ -505,36 +594,34 @@ def convert(B, G, K, how):
             runs.append({'g': nb[es[0]], 'es': es, 'vs': vs, 'ph': ph, 'ts': ts, 'closed': not hs, 'cuts': [], 'loop': li})
     rmid = float(np.mean(rho_))
 
-    def curve_t(R, phi):
-        """t of the run's exact curve at (unwrapped) angle phi; ends blended onto the kept corners."""
-        ph, ts = R['ph'], R['ts']
+    def curve_ts(R, phis):
+        """t of the run's exact curve at the (unwrapped) angles phis; ends blended onto the kept corners."""
+        ph, ts = R['ph'], R['ts']; phis = np.asarray(phis, float)
         xs, ys = (ph, ts) if ph[-1] > ph[0] else (ph[::-1], ts[::-1])
-
-        def raw(p):
-            if R['closed']:
-                p = xs[0] + (p - xs[0]) % (xs[-1] - xs[0])
-            tg = float(np.interp(p, xs, ys))
-            if R.get('approx'):                               # smooth run through the old corners
-                if 'pch' not in R:
-                    R['pch'] = CubicSpline(xs, ys) if len(xs) > 2 else None
-                return float(R['pch'](p)) if R['pch'] is not None else tg
-            t = hit(R['g'], p, tg)
-            lim = (0.1 + 0.1 * R['step']) / K.r + 0.5 * R['dt']
-            if t is None or abs(t - tg) > lim:
-                R['approx'] = True; return tg
-            return t
-        t = raw(phi)
+        xs = np.array(xs, float); ys = np.array(ys, float)
+        ps = phis if R['closed'] else np.r_[phis, ph[0], ph[-1]]
+        if not R.get('approx'):
+            t = np.empty(len(ps)); lim = (0.1 + 0.1 * R['step']) / K.r + 0.5 * R['dt']
+            if not mts_fast.tor_raw(ps, xs, ys, bool(R['closed']), *B.sk(R['g']), pk, lats(R['g']), float(lim), t):
+                R['approx'] = True
+        if R.get('approx'):                                   # smooth run through the old corners
+            p = xs[0] + (ps - xs[0]) % (xs[-1] - xs[0]) if R['closed'] else ps
+            if 'pch' not in R:
+                R['pch'] = CubicSpline(xs, ys) if len(xs) > 2 else None
+            t = R['pch'](p) if R['pch'] is not None else np.interp(p, xs, ys)
         if R['closed']:
             return t
-        d0 = ts[0] - raw(ph[0]); d1 = ts[-1] - raw(ph[-1])
-        return t + d0 + (d1 - d0) * (phi - ph[0]) / (ph[-1] - ph[0])
+        d0 = ts[0] - t[-2]; d1 = ts[-1] - t[-1]
+        return t[:-2] + d0 + (d1 - d0) * (phis - ph[0]) / (ph[-1] - ph[0])
+
+    def curve_t(R, phi):
+        return float(curve_ts(R, [phi])[0])
     for R in runs:
         R['dt'] = float(np.abs(np.diff(R['ts'])).max()); R['span'] = abs(R['ph'][-1] - R['ph'][0])
         R['step'] = float(np.abs(np.diff(R['ph'])).max()) * rmid
         R['rule'] = len(R['es']) == 1 and R['span'] * rmid < 1e-4      # edge along a meridian circle
         if not R['rule']:                                     # neighbour nearly along the meridians: no clean crossing,
-            for p in np.linspace(R['ph'][0], R['ph'][-1], 65):   # use the interpolated run on the torus instead (checked below)
-                curve_t(R, p)
+            curve_ts(R, np.linspace(R['ph'][0], R['ph'][-1], 65))   # use the interpolated run on the torus instead (checked below)
 
     # seams along meridian circles so that no face spans more than SECTOR
     V2 = [p.copy() for p in V]
@@ -610,9 +697,9 @@ def convert(B, G, K, how):
             C2[str(ne)] = [float(c) for c in K.X(pm, (sa + sb) / 2)]; kinds['meridian arc'] += 1; return ne
 
         def exact(p):
-            return K.X(p, curve_t(R, p))
-        ps = np.linspace(pa, pb, 17); pts = np.array([exact(p) for p in ps]); pts[0] = Pa; pts[-1] = Pb
-        dev_nb = max(dev_nb, max(abs(B.sres(R['g'], q)) for q in pts[1:-1]))
+            return K.Xs(p, curve_ts(R, p))
+        ps = np.linspace(pa, pb, 17); pts = exact(ps); pts[0] = Pa; pts[-1] = Pb
+        dev_nb = max(dev_nb, float(mts_fast.surf_max(*B.sk(R['g']), np.ascontiguousarray(pts[1:-1]))))
         ch = Pb - Pa; L = np.linalg.norm(ch)
         if L > 1e-9:
             w = pts - Pa; w = w - np.outer(w @ ch / L, ch / L)
@@ -629,10 +716,10 @@ def convert(B, G, K, how):
                 C2[str(ne)] = [float(c) for c in mid]; kinds['arc'] += 1; return ne
         n = 5
         while True:
-            u = np.linspace(0, 1, n); pts = np.array([exact(pa + (pb - pa) * x) for x in u]); pts[0] = Pa; pts[-1] = Pb
+            u = np.linspace(0, 1, n); pts = exact(pa + (pb - pa) * u); pts[0] = Pa; pts[-1] = Pb
             sp = make_interp_spline(u, pts, k=3)
             um = (u[:-1] + u[1:]) / 2
-            err = max(np.linalg.norm(sp(x) - exact(pa + (pb - pa) * x)) for x in um)
+            err = float(np.linalg.norm(sp(um) - exact(pa + (pb - pa) * um), axis=1).max())
             if err < SPL:
                 break
             if n > 1100:
@@ -763,14 +850,14 @@ def convert(B, G, K, how):
     ed = ', '.join('%d %s%s' % (c, k, '' if c == 1 else 's') for k, c in sorted(kinds.items()))
     msg = '%d facets -> %d %s face%s (%s), edges: %s + %d seam%s, corners moved <= %.3f mm, neighbours within %.4f mm' % (
         len(G), len(newF), 'sphere' if K.R == 0 else 'torus', '' if len(newF) == 1 else 's', how, ed, len(seam_at) // 2, '' if len(seam_at) == 2 else 's', mv, max(off, dev_nb))
-    return nbod, msg
+    return nbod, msg, G
 
 
 def run_body(b):
-    log = []
+    log = []; st = {'done': set(), 'found': [], 'axes': None}
     for _ in range(300):
-        B = Body(b); done = set(); hit = None
-        for G, K, how in find(B, done):
+        B = Body(b); hit = None
+        for G, K, how in find(B, st):
             P = B.V[gverts(B, G)]; K.centre(P); th, rho, phi = K.coords(P)
             if K.R == 0 and rho.min() < 0.05:                 # ball patch that reaches the pole: any axis through the
                 c = K.o + K.tc * K.a; m = B.N[sorted(G)].mean(0); m /= np.linalg.norm(m)   # centre will do, take one that
@@ -787,7 +874,18 @@ def run_body(b):
                     raise Refuse('too small to call a fillet (%.0f deg sweep)' % sweep)
                 if 0 < K.R < K.r and not SPINDLE:
                     raise Refuse('tube wider than the ring (R < r)')
-                hit, msg = convert(B, G, K, how)
+                hit, msg, G2 = convert(B, G, K, how)
+                nf = [f for f in hit['F'] for k in [f.get('torus') or f.get('sphere')]
+                      if k and abs(k['r'] - K.r) < 1e-6 and abs(k.get('R', 0.0) - K.R) < 1e-6]
+                fa = mts_check.facet_area(B.V, B.E, B.F, G) if len(nf) == 1 else None
+                for f in nf:                                  # outline folds over itself -> Fusion makes a wrong face
+                    good, why, _ = mts_check.outline(hit, f, fa)
+                    if not good:
+                        hit = None
+                        raise Refuse(why)
+                why = mts_check.worse(b, G2, hit, range(len(b['F']) - len(G2), len(hit['F'])))
+                if why:
+                    hit = None; raise Refuse(why)
             except Refuse as r:
                 line = '%s: %d facets, %s, kept faceted' % (tag, len(G), r)
                 if line not in log:
@@ -796,6 +894,17 @@ def run_body(b):
             log.append('%s: %s' % (tag, msg)); break
         if hit is None:
             break
+        # what was looked at stays looked at, except near the conversion (its facets and the faces next to them changed)
+        Q = B.V[sorted({x for g in G2 for h in ({g} | {h for e, _ in B.F[g]['loops'][0] for h in B.ef[e]}) for x in B.fv(h)})]
+        lo, hi = Q.min(0) - 1.0, Q.max(0) + 1.0; inb = ((B.V >= lo) & (B.V <= hi)).all(1); near = set(G2) | set(G)
+        for g in range(len(B.F)):
+            if g not in near and B.flat(g) and inb[B.fv(g)].any():
+                near.add(g)
+        old = [g0 for g0 in st['found'] if not g0 & near]
+        st['done'] -= near.union(*[g0 for g0 in st['found'] if g0 & near])
+        new = {g: i for i, g in enumerate(g for g in range(len(B.F)) if g not in G2)}
+        st['done'] = {new[g] for g in st['done'] if g in new}
+        st['found'] = [{new[g] for g in g0} for g0 in old]
         b = hit
     return b, log
 
@@ -803,7 +912,7 @@ def run_body(b):
 def run(J):
     rep = []
     for bi, b in enumerate(J['bodies']):
-        keep = copy.deepcopy(b)
+        keep = pickle.loads(pickle.dumps(b, -1))
         try:
             nb_, log = run_body(b)
         except Exception as ex:                               # never make things worse: this body stays as it came in

@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NMMeshToSolid Guide</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600;700&family=Barlow+Condensed:wght@700;900&family=Barlow:wght@400;500;600;700&display=swap');
+:root{--bg:#0a0c0f;--surface:#10131a;--panel:#151922;--border:#1e2535;--text:#c8d4e8;--dim:#5a6678;
+--red:#f43f5e;--yellow:#fbbf24;--green:#4ade80;--purple:#a78bfa;--orange:#fb923c;--blue:#38bdf8;--white:#e2e8f0}
+*{box-sizing:border-box;margin:0;padding:0}
+html{-webkit-text-size-adjust:100%}
+body{background:var(--bg);color:var(--text);font-family:'Barlow',sans-serif;font-size:15px;line-height:1.6;padding:20px 16px 60px}
+.page{max-width:1000px;margin:0 auto}
+header{border-bottom:2px solid var(--border);padding-bottom:12px;margin-bottom:18px}
+h1{font-family:'Barlow Condensed',sans-serif;font-size:clamp(28px,5vw,44px);font-weight:900;color:#fff;line-height:1.1}
+h1 em{font-style:normal;color:var(--yellow)}
+.sub{font-family:'IBM Plex Mono',monospace;font-size:10px;color:var(--dim);letter-spacing:2px;margin-top:6px;text-transform:uppercase}
+h2{font-family:'Barlow Condensed',sans-serif;font-weight:900;font-size:28px;color:#fff;margin:6px 0 4px}
+h3{font-family:'IBM Plex Mono',monospace;font-size:10px;letter-spacing:2px;text-transform:uppercase;color:var(--dim);margin:22px 0 8px}
+p{margin:0 0 10px}
+.lead{color:var(--white);font-size:16px;margin-bottom:14px}
+a{color:var(--blue)}
+code,.k{font-family:'IBM Plex Mono',monospace;font-size:12.5px;background:rgba(255,255,255,.06);padding:1px 5px;border-radius:3px;color:var(--white)}
+.k{color:var(--yellow);background:rgba(251,191,36,.07);border:1px solid rgba(251,191,36,.25);white-space:nowrap}
+
+.tabs{display:flex;border-bottom:1px solid var(--border);margin-bottom:18px;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.tab{padding:9px 14px;border-bottom:2px solid transparent;margin-bottom:-1px;font-weight:700;font-size:11px;letter-spacing:1px;text-transform:uppercase;color:var(--dim);cursor:pointer;transition:color .2s,border-color .2s;white-space:nowrap}
+.tab:hover{color:var(--text)}
+.pane{display:none}
+.tab-radio{position:absolute;opacity:0;pointer-events:none}
+#tab-install:checked~#pane-install,#tab-first:checked~#pane-first,#tab-solid:checked~#pane-solid,#tab-sketch:checked~#pane-sketch,#tab-more:checked~#pane-more{display:block}
+#tab-install:checked~.tabs label[for="tab-install"],#tab-first:checked~.tabs label[for="tab-first"],#tab-solid:checked~.tabs label[for="tab-solid"],#tab-sketch:checked~.tabs label[for="tab-sketch"],#tab-more:checked~.tabs label[for="tab-more"]{color:var(--yellow);border-bottom-color:var(--yellow)}
+
+.steps{list-style:none;counter-reset:s}
+.steps>li{counter-increment:s;position:relative;background:var(--panel);border:1px solid var(--border);border-radius:5px;padding:14px 16px 14px 56px;margin-bottom:10px}
+.steps>li::before{content:counter(s);position:absolute;left:14px;top:12px;width:28px;height:28px;border-radius:50%;
+ border:1px solid rgba(251,191,36,.45);background:rgba(251,191,36,.07);color:var(--yellow);font-family:'IBM Plex Mono',monospace;font-weight:700;font-size:13px;display:flex;align-items:center;justify-content:center}
+.steps>li b{color:#fff}
+.steps ul{margin:6px 0 0 18px}
+
+.row{display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap;margin:10px 0 6px}
+.row>.txt{flex:1 1 320px;min-width:0}
+.row>figure{flex:0 1 auto}
+figure{margin:10px 0 14px}
+figure img{display:block;max-width:100%;height:auto;border:1px solid var(--border);border-radius:5px;background:var(--surface)}
+figure.dlg img{width:380px}
+figure.half img{width:440px}
+pre.cmd{font-family:'IBM Plex Mono',monospace;font-size:12.5px;color:var(--green);background:var(--surface);border:1px solid rgba(74,222,128,.3);border-radius:4px;padding:10px 12px;margin:8px 0;white-space:pre-wrap;word-break:break-all;user-select:all;-webkit-user-select:all}
+figcaption{font-family:'IBM Plex Mono',monospace;font-size:10.5px;color:var(--dim);margin-top:6px;letter-spacing:.5px;max-width:520px}
+
+table.f{width:100%;border-collapse:collapse;font-size:14px;margin:6px 0 12px}
+table.f td{border-top:1px solid var(--border);padding:7px 8px;vertical-align:top}
+table.f td:first-child{font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--white);white-space:nowrap;width:1%}
+table.f tr:first-child td{border-top:none}
+
+.note{border-radius:4px;padding:10px 14px;font-size:14px;margin:12px 0}
+.note.tip{background:rgba(74,222,128,.06);border:1px solid rgba(74,222,128,.3)}
+.note.tip b{color:var(--green)}
+.note.warn{background:rgba(251,191,36,.07);border:1px solid rgba(251,191,36,.3)}
+.note.warn b{color:var(--yellow)}
+.note.info{background:rgba(56,189,248,.06);border:1px solid rgba(56,189,248,.28)}
+.note.info b{color:var(--blue)}
+
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin:10px 0}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:4px;padding:12px 14px;font-size:14px}
+.card h4{font-family:'IBM Plex Mono',monospace;font-size:10px;letter-spacing:2px;text-transform:uppercase;color:var(--yellow);margin-bottom:6px}
+.where{display:inline-block;font-family:'IBM Plex Mono',monospace;font-size:11px;color:var(--purple);border:1px solid rgba(167,139,250,.35);background:rgba(167,139,250,.07);border-radius:3px;padding:2px 8px;margin-bottom:10px}
+footer{margin-top:40px;border-top:1px solid var(--border);padding-top:10px;font-family:'IBM Plex Mono',monospace;font-size:10px;color:var(--dim);letter-spacing:1px}
+@media (max-width:520px){.steps>li{padding-left:50px}figure.dlg img,figure.half img{width:100%}}
+.dlgbox{background:var(--panel);border:1px solid var(--border);border-radius:5px;padding:4px 12px;margin:10px 0 14px;max-width:560px}
+.dlgbox .cap{font-family:'IBM Plex Mono',monospace;font-size:10px;letter-spacing:2px;text-transform:uppercase;color:var(--dim);padding:8px 0 4px}
+.row>figure{flex:1 1 300px;max-width:470px;margin:0 0 8px}
+.row>figure img{width:100%}
+.flow{width:100%;max-width:760px;height:auto;display:block;margin:10px 0 14px}
+</style>
+</head>
+<body>
+<div class="page">
+<header>
+<h1>NM <em>Mesh to Solid</em> for Fusion</h1>
+<div class="sub">Install · first use · Mesh to Solid · NM-MeshtoSketch · update — version 0.1.1</div>
+</header>
+<input type="radio" name="tabs" class="tab-radio" id="tab-install" checked><input type="radio" name="tabs" class="tab-radio" id="tab-first"><input type="radio" name="tabs" class="tab-radio" id="tab-solid"><input type="radio" name="tabs" class="tab-radio" id="tab-sketch"><input type="radio" name="tabs" class="tab-radio" id="tab-more">
+<div class="tabs">
+<label class="tab" for="tab-install">Install</label>
+<label class="tab" for="tab-first">First use</label>
+<label class="tab" for="tab-solid">Mesh to Solid</label>
+<label class="tab" for="tab-sketch">NM-MeshtoSketch</label>
+<label class="tab" for="tab-more">Update &amp; tips</label>
+</div>
+
+<!-- ============================== INSTALL ============================== -->
+<div id="pane-install" class="pane">
+<h2>Install (Mac or Windows)</h2>
+<p class="lead">One add-in, two commands for mesh bodies (STL / OBJ / 3MF): <b>Mesh to Solid</b> turns a mesh into a real solid in one click,
+<b>NM-MeshtoSketch</b> cuts a mesh and gives you the section as a clean sketch. One line installs it; run the same line again to update.</p>
+
+<svg class="flow" viewBox="0 0 760 104" font-family="IBM Plex Mono,monospace" font-size="11" role="img" aria-label="Four steps: install line, restart Fusion, one-time set-up at first click, use">
+<g fill="#151922" stroke="#1e2535"><rect x="2" y="22" width="166" height="62" rx="4"/><rect x="199" y="22" width="166" height="62" rx="4"/><rect x="396" y="22" width="166" height="62" rx="4"/><rect x="593" y="22" width="165" height="62" rx="4"/></g>
+<g stroke="#fbbf24" fill="none"><path d="M168 53h31M365 53h31M562 53h31"/><path d="M194 49l5 4-5 4M391 49l5 4-5 4M588 49l5 4-5 4"/></g>
+<g fill="#e2e8f0"><text x="12" y="44">1  INSTALL LINE</text><text x="209" y="44">2  RESTART FUSION</text><text x="406" y="44">3  FIRST CLICK</text><text x="603" y="44">4  USE</text></g>
+<g fill="#5a6678"><text x="12" y="61">Terminal / PowerShell</text><text x="12" y="75">a few seconds</text>
+<text x="209" y="61">the add-in starts</text><text x="209" y="75">by itself</text>
+<text x="406" y="61">one-time set-up</text><text x="406" y="75">~400 MB, few minutes</text>
+<text x="603" y="61">pick a mesh,</text><text x="603" y="75">press OK</text></g>
+</svg>
+
+<h3>Mac</h3>
+<ol class="steps">
+<li><b>Open Terminal</b>: press <span class="k">Cmd+Space</span>, type <i>Terminal</i>, press Return.</li>
+<li><b>Paste this line and press Return:</b>
+<pre class="cmd">curl -fsSL https://raw.githubusercontent.com/nvdberg/fusion-addins/main/install-mac.sh | bash -s NMMeshToSolid</pre>
+It ends with <i>Done: NMMeshToSolid x.y.z is in Fusion's add-in folder</i>.</li>
+<li><b>Restart Fusion</b> (quit it first if it was open). The add-in starts by itself.</li>
+</ol>
+
+<h3>Windows</h3>
+<ol class="steps">
+<li><b>Open PowerShell</b>: click Start, type <i>PowerShell</i>, open <i>Windows PowerShell</i> (no need for "as administrator").</li>
+<li><b>Paste this line and press Enter:</b>
+<pre class="cmd">&amp; ([scriptblock]::Create((irm https://raw.githubusercontent.com/nvdberg/fusion-addins/main/install-windows.ps1))) NMMeshToSolid</pre>
+It ends with <i>Done: NMMeshToSolid x.y.z is in Fusion's add-in folder</i>.</li>
+<li><b>Restart Fusion</b> (quit it first if it was open).</li>
+</ol>
+<div class="note warn"><b>Windows has not been tried yet.</b> Version 0.1.1 was made and tested on a Mac. The Windows side is written but nobody has run it:
+if something goes wrong there, say what the message was.</div>
+
+<div class="note info"><b>Rather not use Terminal?</b> Download <code>NMMeshToSolid-0.1.1.zip</code> from <a href="https://github.com/nvdberg/fusion-addins/releases">Releases</a> (under <b>Assets</b>, not the green Code button),
+unzip it and double-click <b>Install on Mac.command</b> or <b>Install on Windows.cmd</b>. The first time, your computer may warn about a file from the internet:
+on a Mac allow it under <i>System Settings › Privacy &amp; Security › Open Anyway</i>; on Windows click <i>More info › Run anyway</i>.</div>
+
+<h3>Check that it's there</h3>
+<table class="f">
+<tr><td>Mesh to Solid</td><td><span class="k">SOLID</span> › <span class="k">CREATE</span> (at the bottom), and also <span class="k">MESH</span> › <span class="k">MODIFY</span></td></tr>
+<tr><td>NM-MeshtoSketch</td><td><span class="k">SOLID</span> › <span class="k">CREATE</span> (at the bottom)</td></tr>
+</table>
+<p>In <span class="k">UTILITIES</span> › <span class="k">ADD-INS</span> › <span class="k">Scripts and Add-Ins</span> (<span class="k">Shift+S</span>) NMMeshToSolid is in the list with
+<b>Run</b> on and <b>Run on Startup</b> ticked.</p>
+<div class="note tip"><b>No account, nothing sent.</b> The installer and the add-in only download: the release from GitHub, and at first use a Python and its libraries from their public sites.</div>
+</div>
+
+<!-- ============================== FIRST USE ============================== -->
+<div id="pane-first" class="pane">
+<h2>First use: the one-time set-up</h2>
+<p class="lead">The calculations need number libraries (numpy, scipy and a few more) that Fusion does not have. So the add-in brings a Python of its own.
+It asks once, the first time you click one of the two commands.</p>
+<ol class="steps">
+<li><b>Click Mesh to Solid or NM-MeshtoSketch.</b> A box titled <i>Mesh to Solid: one-time set-up</i> asks <i>Install it now?</i></li>
+<li><b>Click Yes.</b> A progress window shows the steps: the installer tool, its own Python 3.14, the libraries (the long step), a check.
+About 400 MB on disk; a few minutes (under 2 minutes on a fast line). You can stop it with Cancel and do it later.</li>
+<li><b>Done.</b> The command opens. You are never asked again, unless a later version needs other libraries.</li>
+</ol>
+<div class="cards">
+<div class="card"><h4>Where it goes</h4>One folder of its own:<br>Mac <code>~/Library/Application Support/NMMeshToSolid</code><br>Windows <code>%LOCALAPPDATA%\NMMeshToSolid</code></div>
+<div class="card"><h4>What it leaves alone</h4>Any Python already on the computer, Fusion's own Python, your system settings. Nothing is installed anywhere else.</div>
+<div class="card"><h4>Clicked No?</h4>Nothing is installed and nothing is made. Press OK in the command later and it asks again.</div>
+<div class="card"><h4>It did not finish</h4>It needs internet. Click the command again to retry; a half-made install is replaced. Details are in <code>setup_log.txt</code> in that folder.</div>
+</div>
+</div>
+
+<!-- ============================== MESH TO SOLID ============================== -->
+<div id="pane-solid" class="pane">
+<h2>Mesh to Solid</h2>
+<span class="where">SOLID › CREATE › Mesh to Solid &nbsp;·&nbsp; MESH › MODIFY › Mesh to Solid</span>
+<p class="lead">One click turns a mesh body into a real solid body you can edit: press-pull a face, change a hole, add to it.</p>
+<div class="row">
+<figure><img src="img-mts/m1_preview.jpg" alt="A pink mesh body of a clip with two half-round saddles, covered in triangle facets"><figcaption>Before: a mesh. Every round surface is a row of flat facets. (The red line is the NM-MeshtoSketch preview.)</figcaption></figure>
+<figure><img src="img-mts/m4_solid.jpg" alt="The same clip as a grey solid body with smooth round saddles and clean chamfers"><figcaption>After: a solid. 56 faces, 6 true cylinders, 4 real fillets, 8 real chamfers; volume within 0.02 % of the mesh.</figcaption></figure>
+</div>
+<ol class="steps">
+<li><b>Get the mesh into the design</b>: <span class="k">INSERT</span> › <span class="k">Insert Mesh</span> (STL, OBJ or 3MF). Check the unit while inserting.</li>
+<li><b>Click Mesh to Solid</b> and pick the mesh body (several at once is fine).</li>
+<li><b>Press OK.</b> The work is done beside Fusion: a small panel shows the progress and has a Cancel button, and you can go on modelling. Simple parts take 1 to 5 seconds, detailed printed parts 15 to 40 seconds, big sculpted models minutes.</li>
+<li><b>Read the result</b>: it says what was made (cylinders, fillets, chamfers) and how close the volume is to the mesh. One Undo takes it back.</li>
+</ol>
+<div class="dlgbox"><div class="cap">The dialog</div>
+<table class="f">
+<tr><td>Mesh body</td><td>One or more mesh bodies.</td></tr>
+<tr><td>True cylinders,<br>arcs and cones</td><td>On: faceted pins, holes and arcs become true cylinders, chamfers on round parts become cones, balls and rings become true spheres and tori. Off: flat faces only.</td></tr>
+<tr><td>Merge near-flat<br>facets (0.05 mm)</td><td>On: facets that are flat within 0.05 mm become one face.</td></tr>
+<tr><td>Hide the mesh<br>afterwards</td><td>On: the mesh is hidden (not deleted), so you see the solid.</td></tr>
+</table></div>
+<h3>What it does for you</h3>
+<div class="cards">
+<div class="card"><h4>True cylinders</h4>Holes, pins and arcs get their real radius, snapped to a round size when the mesh agrees.</div>
+<div class="card"><h4>Single flat faces</h4>Hundreds of triangles on a flat side become one face.</div>
+<div class="card"><h4>Fillets &amp; chamfers</h4>Rounded and chamfered edges are rebuilt as real Fusion fillets and chamfers where it can, also along curves and where they meet.</div>
+<div class="card"><h4>Checked</h4>Every solid is compared with the mesh volume. If a step would make it worse, that step is left out. Every face outline is checked before Fusion gets it.</div>
+</div>
+<div class="note warn"><b>Best on mechanical parts</b>: flat faces, holes, pins, slots, fillets, chamfers. Sculpted shapes (figurines, carvings) become one solid with many smooth curved faces; that is slow on big ones, and there are no sizes to edit.
+<b>Always measure the sizes that matter</b> on the solid before you cut or print from it.</div>
+</div>
+
+<!-- ============================== SKETCH ============================== -->
+<div id="pane-sketch" class="pane">
+<h2>NM-MeshtoSketch</h2>
+<span class="where">SOLID › CREATE › NM-MeshtoSketch</span>
+<p class="lead">Cut the mesh with a plane and get the section as a sketch of true lines, arcs and circles with round sizes. Use it to model the part yourself: extrude, revolve, add what you need.</p>
+<div class="row">
+<figure><img src="img-mts/m1_preview.jpg" alt="Mesh with a red outline where the cut plane goes through it"><figcaption>The red outline is the live preview of the cut. Drag the arrow to move it.</figcaption></figure>
+<figure><img src="img-mts/m3_sketch.jpg" alt="The section as a clean closed sketch profile with two true circular arcs, straight lines and chamfered corners"><figcaption>The result: one closed profile of true lines and arcs (32 curves here), ready to extrude.</figcaption></figure>
+</div>
+<ol class="steps">
+<li><b>Click NM-MeshtoSketch</b> and pick the mesh body.</li>
+<li><b>Choose the cut</b>: Top, Front, Side, a plane or flat face of your own, or all three at once.</li>
+<li><b>Move it</b>: drag the arrow (Offset) until the red outline is where you want the section. Tilt it with the two dials if the feature is at an angle.</li>
+<li><b>Press OK.</b> A new sketch appears, named after the mesh and the cut (for example <i>SpindleClip Front @ 7.5 mm</i>), with the main sizes dimensioned.</li>
+</ol>
+<div class="dlgbox"><div class="cap">The dialog</div>
+<table class="f">
+<tr><td>Mesh body</td><td>The mesh to take the section from.</td></tr>
+<tr><td>Cut</td><td><b>Top (XY)</b>, <b>Front (XZ)</b>, <b>Side (YZ)</b>, <b>Pick a plane or flat face</b>, or <b>All three: Top + Front + Side</b> (through the middle, in one go).</td></tr>
+<tr><td>Offset</td><td>How far the cut is moved along its direction. Drag the arrow or type a value.</td></tr>
+<tr><td>Tilt 1, Tilt 2</td><td>Tilt the cut plane about its two own axes. Drag the dials or type an angle.</td></tr>
+<tr><td>Number of cuts</td><td>1 to 50. More than 1 makes a row of sketches.</td></tr>
+<tr><td>Spacing</td><td>Distance between the cuts (shown when there is more than one).</td></tr>
+<tr><td>Auto-dimension</td><td>On: the main sizes get dimensions, so you can read and change them.</td></tr>
+<tr><td>Fit tolerance</td><td>How far a fitted line or arc may be from the mesh. 0.01 mm to start; go up for a rough mesh.</td></tr>
+<tr><td>Round sizes to</td><td><b>Auto (mm or inch)</b>, <b>mm</b> or <b>inch</b>: sizes snap to round values within the tolerance.</td></tr>
+</table></div>
+<figure><img src="img-mts/m2_tilt.jpg" alt="Mesh with four tilted red outlines in a row" style="width:520px"><figcaption>Number of cuts 4, tilted: four sketches in one go.</figcaption></figure>
+<div class="note tip"><b>Tip.</b> For a part with one clear profile (a plate, a bracket, a clip like this one), one section plus Extrude gives the cleanest, fully editable model.
+For everything else, try Mesh to Solid first.</div>
+</div>
+
+<!-- ============================== MORE ============================== -->
+<div id="pane-more" class="pane">
+<h2>Update, remove &amp; tips</h2>
+<h3>A new version</h3>
+<p>A while after Fusion starts, the add-in checks the public release list on GitHub. If there is a newer version it asks:</p>
+<ol class="steps">
+<li><b>Yes</b> = install it now (a few seconds). <b>No</b> = skip this version. <b>Cancel</b> = ask again next time.</li>
+<li><b>Restart Fusion</b> when it says "installed". Scripts and Add-Ins then shows the new version number.</li>
+</ol>
+<div class="note info"><b>Running the install line again always works too.</b> The one-time set-up is kept; it only runs again if a new version needs other libraries.</div>
+
+<h3>Remove</h3>
+<p>Scripts and Add-Ins › NMMeshToSolid › switch Run off and untick Run on Startup. Quit Fusion, then delete two folders:</p>
+<table class="f">
+<tr><td>The add-in</td><td>Mac <code>~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns/NMMeshToSolid</code><br>Windows <code>%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\NMMeshToSolid</code></td></tr>
+<tr><td>Its Python</td><td>Mac <code>~/Library/Application Support/NMMeshToSolid</code><br>Windows <code>%LOCALAPPDATA%\NMMeshToSolid</code></td></tr>
+</table>
+
+<h3>Good to know</h3>
+<div class="cards">
+<div class="card"><h4>Check the unit</h4>An STL has no unit. If the part comes in 25.4 times too big or small, set the unit in Insert Mesh.</div>
+<div class="card"><h4>The mesh stays</h4>Nothing is deleted. The mesh is only hidden; switch it back on in the browser to compare.</div>
+<div class="card"><h4>One dialog at a time</h4>Finish the dialog with OK or Cancel before you start another command.</div>
+<div class="card"><h4>Measure before you cut</h4>Free to use, no warranty. Check the sizes that matter on the result.</div>
+</div>
+</div>
+
+<footer>NMMESHTOSOLID 0.1.1 · NM WOODWORKS · GITHUB.COM/NVDBERG/FUSION-ADDINS</footer>
+</div>
+</body>
+</html>

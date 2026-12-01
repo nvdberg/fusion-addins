@@ -34,15 +34,15 @@ Then restart Fusion. That line installs NMJoinery. For another add-in put its na
 have. The first time you click one of its commands it asks to install its engine (a Python of its own with those
 libraries: about 400 MB, a few minutes, one time). Everything goes into one folder
 (`~/Library/Application Support/NMMeshToSolid` on a Mac, `%LOCALAPPDATA%\NMMeshToSolid` on Windows); delete that
-folder to remove it. Version 0.1 was made and tested on a Mac; Windows has not been tried yet.
+folder to remove it. Versions 0.1.x were made and tested on a Mac; Windows has not been tried yet.
 
 Rather not use a terminal? Get the zip from **[Releases](https://github.com/nvdberg/fusion-addins/releases)**
 (under *Assets*, not the green Code button), unzip it and double-click **Install on Mac.command** or
 **Install on Windows.cmd**. By hand: Shift+S > **+** > *Script or add-in from device* > pick the
 add-in folder, then switch **Run** on and tick **Run on Startup**.
 
-**[The illustrated guide](https://nvdberg.github.io/fusion-addins/)** shows every step and every NMJoinery
-feature. The full notes are in `NMJoinery-README.txt`, `NMMeshToSolid-README.txt` and `RotaryUnwrap-README.txt` (also in each zip).
+**Illustrated guides:** [NMJoinery](https://nvdberg.github.io/fusion-addins/) and
+[NMMeshToSolid](https://nvdberg.github.io/fusion-addins/mesh-to-solid.html) show every step and every feature. The full notes are in `NMJoinery-README.txt`, `NMMeshToSolid-README.txt` and `RotaryUnwrap-README.txt` (also in each zip).
 
 ## Updates
 

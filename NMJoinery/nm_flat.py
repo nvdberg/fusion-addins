@@ -38,10 +38,28 @@ def bit_gap(i):
 
 
 DEFAULTS = {'gap': '20 mm', 'layout': 0, 'sheet': 0, 'sl': '96 in', 'sw': '48 in', 'margin': '10 mm',
-            'rotate': False, 'offcuts': '', 'bit': 1}
+            'rotate': False, 'offcuts': '', 'bit': 1, 'bw': '0 in', 'bh': '0 in', 'bx': '0 in', 'by': '0 in',
+            'bt': '0 mm'}
+BLOCK_KEYS = ('bw', 'bh', 'bx', 'by', 'bt')      # a used part of sheet 1: size, corner from the sheet's lower left
+BLOCK_NAMES = {'bw': 'Blocked length (along X)', 'bh': 'Blocked width (along Y)', 'bx': 'Blocked from the left end',
+               'by': 'Blocked from the front edge', 'bt': 'Blocked sheet thickness (0 = the thickest)'}
 SHEET_GAP, ROW_GAP = 10.0, 20.0         # cm between sheets / between the rows of different thicknesses
 EPS = 1e-6
 nm = None
+
+
+def _vis(inp, on):
+    """Show / hide only when it changes: every change redraws the dialog and moves the typing cursor to the front."""
+    on = bool(on)
+    if inp.isVisible != on:
+        inp.isVisible = on
+
+
+def _text(inp, html):
+    """Set a text box only when the text changes (same reason as _vis)."""
+    if inp.formattedText != html:
+        inp.formattedText = html
+
 definition = None
 
 
@@ -129,6 +147,10 @@ class _Bin:
         _, x, y, w, h, r = f
         self.placed.append((pid, x, y, r))
         self.area += w * h
+        self.cut(x, y, w, h)
+
+    def cut(self, x, y, w, h):
+        """Takes x, y, w, h out of the free space (a placed board, or a used part of the sheet)."""
         out = []
         for fr in self.free:
             fx, fy, fw, fh = fr
@@ -147,8 +169,9 @@ class _Bin:
                      if not any(j != i and _inside(a, b) and (not _inside(b, a) or j < i) for j, b in enumerate(out))]
 
 
-def pack(parts, offcuts, sheet, turn):
+def pack(parts, offcuts, sheet, turn, block=None):
     """parts [(id, w, h)], offcuts [(key, L, W)] (filled first), sheet (L, W) or None; all sizes include the spacing.
+    block: (x, y, w, h) already used on the first new sheet (that sheet gets .blocked = True).
     Returns (the sheets that got parts, ids that fit nowhere): the best of several orders and placement rules."""
     orders = (lambda p: -p[1] * p[2], lambda p: -max(p[1], p[2]), lambda p: -(p[1] + p[2]),
               lambda p: -p[1], lambda p: -p[2], lambda p: -min(p[1], p[2]))
@@ -156,7 +179,7 @@ def pack(parts, offcuts, sheet, turn):
     for order in orders:
         for heur in (0, 1, 2):
             bins = [_Bin(k, L, W) for k, L, W in offcuts]
-            n_off, left = len(bins), []
+            n_off, left, blk = len(bins), [], block
             for pid, w, h in sorted(parts, key=order):
                 for b in bins:
                     f = b.find(w, h, turn, heur)
@@ -164,6 +187,15 @@ def pack(parts, offcuts, sheet, turn):
                         b.put(pid, f)
                         break
                 else:
+                    if sheet and blk:                   # the part-used sheet is the first new one
+                        b = _Bin('sheet', *sheet)
+                        b.cut(*blk)
+                        b.blocked, blk = True, None
+                        bins.append(b)
+                        f = b.find(w, h, turn, heur)
+                        if f:
+                            b.put(pid, f)
+                            continue
                     b = _Bin('sheet', *sheet) if sheet else None
                     f = b.find(w, h, turn, heur) if b else None
                     if f:
@@ -172,6 +204,7 @@ def pack(parts, offcuts, sheet, turn):
                     else:
                         left.append(pid)
             new = bins[n_off:]
+            new = [b for b in new if b.placed]
             score = (len(left), len(new), new[-1].area if new else 0.0)   # least on the last new sheet: a big leftover
             if best is None or score < best[0]:
                 best = (score, [b for b in bins if b.placed], left)
@@ -218,14 +251,24 @@ def arrange(flats, o, x0, y0):
         groups.setdefault(round(t * 10, 1), []).append((i, bb.maxPoint.x - bb.minPoint.x, bb.maxPoint.y - bb.minPoint.y))
     pool = [[L, W, T, False] for L, W, T in o['offcuts']]
     usable = lambda L, W: (L - 2 * m + gap, W - 2 * m + gap)
+    bw, bh, bx, by, bt = (o.get(k) or 0.0 for k in BLOCK_KEYS)
+    blk = (bx, by, bw, bh) if bw > EPS and bh > EPS else None     # cm, from the sheet's lower left corner
     sheet = usable(SL, SW) if SL > 2 * m and SW > 2 * m else None
     sheets, notes, y = [], [], y0
-    for tmm in sorted(groups, reverse=True):
+    order = sorted(groups, reverse=True)
+    blk_t = (order[0] if bt <= EPS else min(order, key=lambda g: abs(g / 10 - bt))) if blk and order else None
+    if blk_t is not None and bt > EPS and abs(blk_t / 10 - bt) > 0.03:
+        notes.append('Blocked area: no boards %s mm thick, so it is not used.' % _mm(bt))
+        blk_t = None
+    for tmm in order:
         t = tmm / 10
         parts = [(i, w + gap, h + gap) for i, w, h in groups[tmm]]
         offs = [(k,) + usable(c[0], c[1]) for k, c in enumerate(pool)
                 if not c[3] and (c[2] is None or abs(c[2] - t) < 0.03) and c[0] > 2 * m and c[1] > 2 * m]
-        bins, left = pack(parts, offs, sheet, o['rotate'])
+        # in packing terms a board at p lies at margin + p and needs the spacing after it: the used area
+        # starts one margin earlier and reaches one spacing further
+        pb = (blk[0] - m, blk[1] - m, blk[2] + gap, blk[3] + gap) if tmm == blk_t and sheet else None
+        bins, left = pack(parts, offs, sheet, o['rotate'], pb)
         x, rowh, n_full, n_off, used, total = x0, 0.0, 0, 0, 0.0, 0.0
         for b in bins:
             if b.key == 'sheet':
@@ -249,7 +292,15 @@ def arrange(flats, o, x0, y0):
             box = adsk.core.OrientedBoundingBox3D.create(adsk.core.Point3D.create(x + L / 2, y + W / 2, t / 2),
                                                          adsk.core.Vector3D.create(1, 0, 0),
                                                          adsk.core.Vector3D.create(0, 1, 0), L, W, t)
-            sheets.append((name, tbm.createBox(box)))
+            body = tbm.createBox(box)
+            if getattr(b, 'blocked', False):    # the used part comes off the sheet (the CAM stock)
+                bx0, by0, bw0, bh0 = blk
+                cut = adsk.core.OrientedBoundingBox3D.create(
+                    adsk.core.Point3D.create(x + bx0 + bw0 / 2, y + by0 + bh0 / 2, t / 2),
+                    adsk.core.Vector3D.create(1, 0, 0), adsk.core.Vector3D.create(0, 1, 0), bw0, bh0, t + 0.2)
+                tbm.booleanOperation(body, tbm.createBox(cut), adsk.fusion.BooleanTypes.DifferenceBooleanType)
+                name += ' (used part cut away)'
+            sheets.append((name, body))
             total += L * W
             x += L + SHEET_GAP
             rowh = max(rowh, W)
@@ -455,8 +506,12 @@ def nest_options(cf):
     if not o.get('layout'):
         return None
     P = lambda k: nm.fparam(cf, k)
-    return {'gap': P('gap').value, 'margin': P('margin').value, 'sl': P('sl').value, 'sw': P('sw').value,
-            'rotate': bool(o.get('rotate')), 'offcuts': parse_offcuts(o.get('offcuts', ''))}
+    out = {'gap': P('gap').value, 'margin': P('margin').value, 'sl': P('sl').value, 'sw': P('sw').value,
+           'rotate': bool(o.get('rotate')), 'offcuts': parse_offcuts(o.get('offcuts', ''))}
+    for k in BLOCK_KEYS:                        # parameters on flats made since 0.10 (move / resize it there)
+        p = P(k)
+        out[k] = p.value if p is not None else 0.0
+    return out
 
 
 def _style_sheets(bodies):
@@ -491,6 +546,8 @@ def make_flat(bodies, name, gap='20 mm', dx=None, o=None):
     cfi.addCustomParameter('margin', 'Sheet edge margin', VI(o['margin']), 'mm', True)
     cfi.addCustomParameter('sl', 'Sheet length', VI(o['sl']), 'mm', True)
     cfi.addCustomParameter('sw', 'Sheet width', VI(o['sw']), 'mm', True)
+    for k in BLOCK_KEYS:
+        cfi.addCustomParameter(k, BLOCK_NAMES[k], VI(o[k]), 'mm', True)
     cfi.addCustomParameter('rev', 'settings changed', VI('0'), '', False)   # bumped by the edit: recompute
     for i, b in enumerate(bodies):
         if not cfi.addDependency('b%d' % i, b):
@@ -501,6 +558,7 @@ def make_flat(bodies, name, gap='20 mm', dx=None, o=None):
     if o['layout']:
         nest = {'gap': ev(o['gap']), 'margin': ev(o['margin']), 'sl': ev(o['sl']), 'sw': ev(o['sw']),
                 'rotate': bool(o['rotate']), 'offcuts': parse_offcuts(o['offcuts'])}
+        nest.update({k: ev(o[k]) for k in BLOCK_KEYS})
     flats, sheets, notes = lay(bodies, ev(o['gap']), ev(dx) if dx else 0.0, nest)
     bf = feats.baseFeatures.add()
     bf.startEdit()
@@ -591,10 +649,38 @@ class Compute(adsk.fusion.CustomFeatureEventHandler):
 
 
 # ----------------------------------------------------------------------------------------------- dialog
+_RANGE = {'layout': len(LAYOUTS), 'sheet': len(SHEETS), 'bit': len(BITS)}     # list indexes and their sizes
+
+
+def coerce(o):
+    """DEFAULTS filled in with o, each value turned into the type DEFAULTS has (a hand-edited or old settings file
+    with a number where an expression is expected made the dialog fail on every open). Unusable -> the default."""
+    out = dict(DEFAULTS)
+    for k, v in (o or {}).items():
+        d = DEFAULTS.get(k)
+        if d is None:
+            out[k] = v
+        elif isinstance(d, bool):
+            if isinstance(v, (bool, int, float)) and not (isinstance(v, float) and v != v):
+                out[k] = bool(v)
+        elif isinstance(d, int):
+            try:
+                i = int(v) if not isinstance(v, bool) else None
+            except Exception:
+                i = None
+            if i is not None and 0 <= i < _RANGE.get(k, i + 1):
+                out[k] = i
+        elif isinstance(d, str):
+            if isinstance(v, str) and (v.strip() or k == 'offcuts'):
+                out[k] = v
+    return out
+
+
 def load_last():
     try:
         with open(LAST_FILE) as f:
-            return dict(DEFAULTS, **json.load(f))
+            o = json.load(f)
+        return coerce(o if isinstance(o, dict) else {})
     except Exception:
         return dict(DEFAULTS)
 
@@ -622,6 +708,13 @@ TIPS = {
     'offcuts': 'Leftover pieces you have, used before new sheets: length x width, or length x width x thickness, '
                'separated by ; (e.g. 600 x 900; 450 x 1200 x 18). Plain numbers are mm; 24 in x 30 in works too. '
                'Without a thickness a piece can take boards of any thickness (once).',
+    'bw': 'A part of sheet 1 that is already used (cut out, damaged): its length along X. 0 = none. The boards '
+          'stay the spacing away from it and the sheet body (your CAM stock) gets it cut away. Move or resize it '
+          'later in Change Parameters (this Lay Flat feature) or with Edit Feature.',
+    'bh': 'The used part: its width along Y.',
+    'bx': 'The used part starts this far from the left end of the sheet (Fusion top view, sheet length along X).',
+    'by': 'The used part starts this far from the front edge of the sheet (the lower edge in Fusion top view).',
+    'bt': 'Which thickness the part-used sheet is (when the boards have more than one). 0 = the thickest.',
 }
 
 
@@ -647,6 +740,9 @@ def add_inputs(inputs, o, pick=True):
     inputs.addValueInput('margin', 'Edge margin', 'mm', VI(o['margin']))
     inputs.addBoolValueInput('rotate', 'Turn boards 90°', True, '', bool(o['rotate']))
     inputs.addStringValueInput('offcuts', 'Leftovers first', o['offcuts'])
+    for k, label in (('bw', 'Sheet 1 used: length'), ('bh', 'Used: width'), ('bx', 'Used: from left end'),
+                     ('by', 'Used: from front edge'), ('bt', 'Used: on thickness')):
+        inputs.addValueInput(k, label, 'mm', VI(o.get(k) or DEFAULTS[k]))
     for k, tip in TIPS.items():
         it = inputs.itemById(k)
         if it:
@@ -657,10 +753,13 @@ def add_inputs(inputs, o, pick=True):
 def show(inputs):
     nest = inputs.itemById('layout').selectedItem.index == 1
     custom = inputs.itemById('sheet').selectedItem.index == CUSTOM
-    for k in ('bit', 'sheet', 'margin', 'rotate', 'offcuts'):
-        inputs.itemById(k).isVisible = nest
+    for k in ('bit', 'sheet', 'margin', 'rotate', 'offcuts', 'bw'):
+        _vis(inputs.itemById(k), nest)
+    used = inputs.itemById('bw').value > 0
+    for k in ('bh', 'bx', 'by', 'bt'):
+        _vis(inputs.itemById(k), nest and used)
     for k in ('sl', 'sw'):
-        inputs.itemById(k).isVisible = nest and custom
+        _vis(inputs.itemById(k), nest and custom)
 
 
 def read(inputs):
@@ -668,7 +767,7 @@ def read(inputs):
     return {'gap': it('gap').expression, 'layout': it('layout').selectedItem.index,
             'sheet': it('sheet').selectedItem.index, 'sl': it('sl').expression, 'sw': it('sw').expression,
             'margin': it('margin').expression, 'rotate': it('rotate').value, 'offcuts': it('offcuts').value.strip(),
-            'bit': it('bit').selectedItem.index}
+            'bit': it('bit').selectedItem.index, **{k: it(k).expression for k in BLOCK_KEYS}}
 
 
 def picked_bodies(entities):
@@ -695,6 +794,14 @@ def picked_bodies(entities):
     return out
 
 
+def um_ok(o):
+    """True when a used part of sheet 1 is set (length above 0)."""
+    try:
+        return nm.design().unitsManager.evaluateExpression(o['bw'], 'mm') > 0
+    except Exception:
+        return False
+
+
 def problems(o):
     um = nm.design().unitsManager
     ev = lambda e: um.evaluateExpression(e, 'mm')
@@ -708,6 +815,13 @@ def problems(o):
             if min(ev(o['sl']), ev(o['sw'])) <= 2 * ev(o['margin']):
                 bad.append('The sheet is smaller than its edge margins.')
             parse_offcuts(o['offcuts'])
+            bw, bh, bx, by, bt = (ev(o[k]) for k in BLOCK_KEYS)
+            if min(bw, bh, bx, by, bt) < 0:
+                bad.append('The used part of sheet 1: sizes cannot be below 0.')
+            elif bw > 0 and (bh <= 0 or bx + bw > ev(o['sl']) + EPS or by + bh > ev(o['sw']) + EPS):
+                bad.append('The used part of sheet 1 must have a width and lie on the sheet.')
+            elif bw > 0 and bw >= ev(o['sl']) - EPS and bh >= ev(o['sw']) - EPS:
+                bad.append('The used part covers the whole sheet.')
     except ValueError as e:
         bad.append(str(e))
     except Exception:
@@ -806,9 +920,12 @@ class EditCreated(adsk.core.CommandCreatedEventHandler):
                     o = json.loads(cf.customNamedValues.value('nest'))
                 except Exception:
                     o = {}
-                o = dict(DEFAULTS, **o)
+                o = coerce(o if isinstance(o, dict) else {})
                 for k in ('gap', 'margin', 'sl', 'sw'):
                     o[k] = cf.parameters.itemById(k).expression
+                for k in BLOCK_KEYS:
+                    p = nm.fparam(cf, k)
+                    o[k] = p.expression if p is not None else DEFAULTS[k]
                 cmd.setDialogInitialSize(380, 420)
                 add_inputs(inputs, o, pick=False)
                 try:
@@ -845,7 +962,10 @@ class EditExecute(adsk.core.CommandEventHandler):
                 nm.ui.messageBox('\n'.join(bad), 'NM Lay Flat')
                 return
             cf.customNamedValues.addOrSetValue('nest', json.dumps({k: o[k] for k in ('layout', 'sheet', 'rotate', 'offcuts', 'bit')}))
-            for k in ('gap', 'margin', 'sl', 'sw'):
+            if nm.fparam(cf, 'bw') is None and um_ok(o):
+                nm.ui.messageBox('This flat was made before the "Sheet 1 used" setting: make a new Lay Flat to '
+                                 'use it. The other changes are applied.', 'NM Lay Flat')
+            for k in ('gap', 'margin', 'sl', 'sw') + tuple(k for k in BLOCK_KEYS if nm.fparam(cf, k) is not None):
                 p = cf.parameters.itemById(k)
                 if p.expression != o[k]:
                     p.expression = o[k]

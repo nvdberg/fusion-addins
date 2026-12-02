@@ -1,4 +1,4 @@
-NM Joinery - Fusion add-in (version 0.9.0)
+NM Joinery - Fusion add-in (version 0.10.0)
 ==========================================
 CNC-aware box finger joints, tab & slot and mortise & tenon joints.
 Each joint is an editable feature in the timeline: double-click it to change it.
@@ -20,8 +20,20 @@ By hand instead:
 3. Click "+" > "Script or add-in from device" and choose the NMJoinery folder.
    (Older Fusion: the "Add-Ins" tab, green plus.)
 4. Switch its Run toggle on and tick "Run on Startup".
-New buttons: "NM Joint" under SOLID > MODIFY; "NM Lay Flat", "NM Drawer", "NM Cabinet" and
-"NM Cut List" under SOLID > CREATE.
+New buttons: "NM Joint" under SOLID > MODIFY; "NM Lay Flat", "NM Drawer", "NM Cabinet",
+"NM Cut List" and "NM Fit Test" under SOLID > CREATE; in the Manufacture workspace "NM Sheet Setup"
+(SETUP panel) and "NM Name Trace" (2D panel).
+
+NEW IN 0.10.0
+- Glue gap / side and Router bit at the top of NM Drawer and NM Cabinet (see CLEARANCE below).
+- Default glue gap for new designs is now 0.2 mm per side (0.4 mm total play), from a real fit test.
+- OK greyed out: the red line now says which field to fix ("Fix: Box > Width") and opens its group.
+- NM Drawer: "Box outside minus slides", Multiple (a grid of drawers, each its own size and name),
+  Own box length, a Dividers checkbox, and pick a size from the model.
+- NM Lay Flat: "Sheet 1 used" keeps a used corner of the first sheet free (e.g. a cut-out fit test).
+- NM Fit Test and NM Sheet Setup (new, see below). NM Name Trace no longer cuts the same letters
+  several times (one chain per stroke), and its built-in V-bit never takes a tool number you use.
+- New drawers and cabinets are placed clear of the models already there.
 
 USE
 - SOLID > MODIFY > NM Joint. Select 2 or more boards (solid bodies).
@@ -51,7 +63,20 @@ NM DRAWER (SOLID > CREATE > NM Drawer)
 - Units (top of the dialog, also in NM Cabinet): mm or inches. A plain number you type is in
   these units (Units = inch: 16 means 16"); type the unit to use the other one (300mm or 17.75 in).
   Switching converts every plain size. Parameters keep what the dialog shows.
-- OK greyed out? The red line under Units says why (e.g. a size too small for the boards).
+- OK greyed out? The red line under Units says why (e.g. a size too small for the boards) and which
+  field to fix ("Fix: Box > Width"); that group opens.
+- Glue gap / side and Router bit (right below Box type): what the joints are cut for. Glue gap
+  0.2 mm per side = 0.4 mm total play (<name>_jg). Router bit: pick a tool from your Fusion tool
+  libraries (its number and description go into the parameter comment and the result message),
+  "Document bit nmj_bit", or "Measured / typed size"; then type the caliper size (6.30 mm, 1/4 in).
+  It sizes the dogbones, the bottom groove and the dados (<name>_bit). A measured size more than
+  0.5 mm off the picked tool is refused. 3/8" and 1/2" bits work: a groove can't be narrower than
+  the bit, so a thin bottom or divider then sits loose (the message says so).
+- Size from: "Box outside sizes", "Cabinet opening + slides" (below), or "Box outside minus
+  slides": type (or pick in the model) the space or the face, the box is that minus the slides.
+- Multiple (box sizes): a grid of drawers, up to 6 rows x 4 columns, each its own width, height
+  and name in a table. "Own box length": the box sides get their own length, the slides stay a
+  catalogue length.
 - Options: a top (closed box), dividers in dados, a finger pull, hand hole or rounded top-edge notch in the front,
   a false front with screw holes, and "Lay flat" (see below).
 - Engrave part names: each board's name goes on its inside face in a built-in single-line font
@@ -112,6 +137,9 @@ NM DRAWER (SOLID > CREATE > NM Drawer)
 NM CABINET (SOLID > CREATE > NM Cabinet)
 - One dialog builds a whole frameless cabinet: sides, bottom, top, back, base and what goes inside,
   with tab joints between the carcass boards and the back in a groove.
+- Router bit and Glue gap / side at the top, as in NM Drawer (<name>_bit, <name>_jg). They size
+  the tab joints, the back groove (back + 2 x gap wide, never narrower than the bit) and the
+  drawers inside it. A bit wider than the back groove needs: the message says the back sits loose.
 - Joints: tab joints (CNC), or None = plain panels for a Domino, dowels or screws. With None the
   top (or the stretchers) sits on top of the sides and the bottom under them, both full width, so
   a load on top rests on the sides, not on the joints. (With a toe kick notched into the sides,
@@ -162,6 +190,9 @@ NM LAY FLAT (SOLID > CREATE > NM Lay Flat)
     Without a thickness a piece can take boards of any thickness (once).
   - Each sheet / leftover is a see-through body "Sheet 1 - 18 mm" under the boards: in CAM pick it as
     stock (Setup > Stock > From solid). Outlines count as rectangles (fingers included).
+- Sheet 1 used (nested): keeps a used part of the first sheet free, e.g. the corner where you cut
+  a fit test: its length, width, distance from the left end and from the front edge, and which
+  thickness (0 = the thickest). 0 length = the whole sheet is free. The sheet body loses that part.
 - The copies follow every size change of the boards (re-nested). Double-click the feature to change
   the layout, sheet, bit, leftovers or spacing.
 
@@ -175,12 +206,30 @@ NM CUT LIST (SOLID > CREATE > NM Cut List)
   sheet count (4 x 8 ft or 5 x 5 ft; area + 15 %, not a nesting).
 - Save CSV writes it as a file for Excel, Numbers or Google Sheets.
 
+NM FIT TEST (SOLID > CREATE > NM Fit Test)
+- Before a real job: measure the sheet with calipers, type that thickness and the bit. It makes a
+  small plate, already flat for CAM: one column per glue gap (default 0, 0.1, 0.2, 0.3 mm per
+  side) with finger slots, round holes (option) and blind slots (option), each engraved with its
+  gap, plus a strip and a peg from the same sheet. Cut it, try the strip and peg in each slot and
+  use the gap that fits as the Glue gap / side.
+
+NM SHEET SETUP (Manufacture > SETUP > NM Sheet Setup)
+- One CAM setup per thickness, or per sheet when Lay Flat nested the boards (the sheet body is the
+  stock). Origin: front-left corner of the stock, Z0 = stock bottom = the spoilboard. Operations in
+  cutting order: part names (Name Trace, V-bit), grooves and dados (pocket, or slot when as wide as
+  the bit), through cut (contour on each board, holes included, 0.01" into the spoilboard).
+- Writes one G-code file per setup with every tool as number + description in the header.
+  Pick your own post processor. Always check the toolpaths in Simulate and the tools in the header
+  against the bits in your collet before cutting.
+
 CLEARANCE (how tight the joint is)
-- Gap = clearance per side, default 0.1 mm.
+- Gap = clearance per side, default 0.2 mm for new designs (0.1 mm before 0.10.0).
 - Global ticked = the joint uses the design parameter nmj_gap. Change nmj_gap in
   Modify > Change Parameters to loosen or tighten every joint at once.
 - Change the Gap number on one joint to set that joint on its own.
-- Cut a test joint first: too tight -> bigger gap (0.15-0.2 mm), too loose -> smaller.
+- Cut a test joint first (NM Fit Test): too tight -> bigger gap, too loose -> smaller.
+- NM Drawer and NM Cabinet have their own Glue gap and Router bit (<name>_jg, <name>_bit);
+  older drawers and cabinets keep following nmj_gap / nmj_bit until you change them.
 - The cutter size is nmj_bit (default 1/4" = 6.35 mm); Corners = Dogbones lets a round bit
   make square inside corners.
 

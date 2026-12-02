@@ -18,7 +18,7 @@ EDIT_ID = 'nmjEditJoint'
 PANEL_ID = 'SolidModifyPanel'
 TOOL_ORDER = ('cutA', 'joinB', 'cutB')
 GLOBALS = (('nmj_bit', '6.35 mm', 'NM Joinery: default bit diameter (all joints that use nmj_bit)'),
-           ('nmj_gap', '0.1 mm', 'NM Joinery: default clearance per side (all joints that use nmj_gap)'))
+           ('nmj_gap', '0.2 mm', 'NM Joinery: default clearance per side (all joints that use nmj_gap)'))
 # id, label (Change Parameters), units, default expression
 PARAMS = [
     ('gap', 'Clearance per side', 'mm', 'nmj_gap'),
@@ -42,6 +42,8 @@ RELIEF_NAMES = ['None (square)', 'Dogbones', 'Rounded (M&T and tabs)', 'T-bones 
 STYLE_NAMES = ['Fingers / tabs (auto)', 'Mortise & tenon']
 SPACE_NAMES = ['Auto (gap = half a tenon)', 'Even (gap = tenon)', 'Fixed gap']
 SIZE_NAMES = ['x board thickness', 'Count per side', 'Fixed width']
+OPT_MAX = {'relief': len(RELIEF_NAMES) - 1, 'style': len(STYLE_NAMES) - 1, 'mt_space': len(SPACE_NAMES) - 1}
+GAP_DEFAULT = jc.DEFAULTS['gap']        # cm (0.2 mm, = the nmj_gap default): fallback when nmj_gap can't be read
 # dialog: short labels (Fusion cuts labels after ~8 characters), the explanation goes in the tooltip
 LABELS = {
     'style': ('Joint', 'Fingers / tabs: picked from how the boards meet (overlapping corner = fingers, '
@@ -159,6 +161,34 @@ def library_bits():
             key = round(d_cm, 4)
             by_d.setdefault(key, []).append(t['post-process']['number'])
     return sorted((d, sorted(n)) for d, n in by_d.items())
+
+
+def library_tools():
+    """Flat end mills from the 'NM Shop Library' tool library, one row each: (diameter cm, number, description),
+    smallest first. [] when there is no such library (another user's computer)."""
+    roots = [os.path.expanduser('~/Library/Application Support/Autodesk/Autodesk Fusion 360'),
+             os.path.join(os.environ.get('APPDATA', ''), 'Autodesk', 'Autodesk Fusion 360')]
+    files = []
+    for r in roots:
+        files += glob.glob(os.path.join(r, '*', 'W.login', 'M2', '*', 'CAMTools', 'NM Shop Library*.json'))
+    out = []
+    for f in sorted(files, key=os.path.getmtime, reverse=True)[:1]:
+        try:
+            data = json.load(open(f, encoding='utf-8'))['data']
+        except Exception:
+            continue
+        for t in data:
+            try:
+                if t.get('type') != 'flat end mill':
+                    continue
+                dc = t['geometry']['DC']
+                d_cm = dc * 2.54 if t.get('unit', 'inches') == 'inches' else dc / 10.0
+                if d_cm > 2.6:          # skip spoilboard surfacers
+                    continue
+                out.append((round(d_cm, 4), int(t['post-process']['number']), (t.get('description') or '').strip()))
+            except Exception:
+                continue
+    return sorted(out)
 
 
 def frac(d_cm):
@@ -763,7 +793,7 @@ def add_inputs(inputs, exprs, with_selection):
         tip(inputs.addBoolValueInput('whole', L_('whole'), True, '', whole_box_on[0]))
     L = lambda k: LABELS[k][0]
     st = tip(inputs.addDropDownCommandInput('style', L('style'), adsk.core.DropDownStyles.TextListDropDownStyle))
-    mt = int(float(exprs['style'])) == 1
+    mt = opt(exprs, 'style') == 1
     for i, n in enumerate(STYLE_NAMES):
         st.listItems.add(n, i == int(mt))
     bits = library_bits()
@@ -796,7 +826,7 @@ def add_inputs(inputs, exprs, with_selection):
     try:
         gv = des.unitsManager.evaluateExpression(ge, 'mm')
     except Exception:
-        gv = 0.01
+        gv = GAP_DEFAULT
     # spinner limits/step/start are in the given unit (mm); .value reads back in cm like every other input
     gs = tip(inputs.addFloatSpinnerCommandInput('gap', L('gap'), 'mm', 0, 2, 0.05, round(gv * 10, 4)))
     if not glob:
@@ -807,23 +837,23 @@ def add_inputs(inputs, exprs, with_selection):
     tip(inputs.addBoolValueInput('gap_global', L('gap_global'), True, '', glob))
     rl = tip(inputs.addDropDownCommandInput('relief', L('relief'), adsk.core.DropDownStyles.TextListDropDownStyle))
     for i, n in enumerate(RELIEF_NAMES):
-        rl.listItems.add(n, str(int(float(exprs['relief']))) == str(i))
+        rl.listItems.add(n, opt(exprs, 'relief') == i)
     sb = tip(inputs.addDropDownCommandInput('size_by', L('size_by'), adsk.core.DropDownStyles.TextListDropDownStyle))
     mode = size_mode(size_spec(exprs))
     for i, n in enumerate(SIZE_NAMES):
         sb.listItems.add(n, i == mode)
-    tip(inputs.addIntegerSpinnerCommandInput('count', L('count'), 0, 99, 1, int(float(exprs['count']))))
-    edit_state['last_count'] = int(float(exprs['count']))
+    tip(inputs.addIntegerSpinnerCommandInput('count', L('count'), 0, 99, 1, ival(exprs['count'], 0, 99)))
+    edit_state['last_count'] = ival(exprs['count'], 0, 99)
     tip(inputs.addValueInput('finger_w', L('finger_w'), 'mm', adsk.core.ValueInput.createByString(exprs['finger_w'])))
     tip(inputs.addFloatSpinnerCommandInput('ratio', L('ratio'), '', 1, 6, 0.5, ratio_of(exprs)))
-    tip(inputs.addBoolValueInput('flip', L('flip'), True, '', exprs['flip'].strip() not in ('0', '0.0', '')))
+    tip(inputs.addBoolValueInput('flip', L('flip'), True, '', ival(exprs['flip'], rnd=True) != 0))
     grp = inputs.addGroupCommandInput('butt', 'End-to-face joints (tab & slot, mortise & tenon)')
     gi = grp.children
     for k in ('depth', 'tenon_t', 'tab_len', 'end_off'):
         tip(gi.addValueInput(k, L(k), 'mm', adsk.core.ValueInput.createByString(exprs[k])))
     sp = tip(gi.addDropDownCommandInput('mt_space', L('mt_space'), adsk.core.DropDownStyles.TextListDropDownStyle))
     for i, n in enumerate(SPACE_NAMES):
-        sp.listItems.add(n, str(int(float(exprs['mt_space']))) == str(i))
+        sp.listItems.add(n, opt(exprs, 'mt_space') == i)
     tip(gi.addValueInput('mt_gap', L('mt_gap'), 'mm', adsk.core.ValueInput.createByString(exprs['mt_gap'])))
     tip(gi.addValueInput('end_gap', L('end_gap'), 'mm', adsk.core.ValueInput.createByString(exprs['end_gap'])))
     tb = inputs.addTextBoxCommandInput('info', '', '', 6, True)
@@ -846,10 +876,34 @@ def ratio_of(exprs):
     return r if r > 0 else 2.0
 
 
+def ival(e, lo=0, hi=None, rnd=False):
+    """Whole number behind a parameter expression ('1', '2.0', or a user parameter / formula such as 'myRelief'):
+    float() first (fast), else Fusion's units manager; unreadable -> lo. Kept within lo..hi (a list index).
+    rnd: round (the geometry rounds style / spacing); else cut off like the geometry does for relief / count."""
+    try:
+        v = float(e)
+    except (TypeError, ValueError):
+        try:
+            v = design().unitsManager.evaluateExpression(str(e), '')
+        except Exception:
+            v = lo
+    try:
+        n = int(round(v)) if rnd else int(v)
+    except (TypeError, ValueError, OverflowError):
+        n = lo
+    n = max(lo, n)
+    return n if hi is None else min(hi, n)
+
+
+def opt(exprs, k):
+    """The dropdown index of a choice parameter, safe for any expression."""
+    return ival(exprs[k], 0, OPT_MAX[k], rnd=(k != 'relief'))
+
+
 def apply_exprs(inputs, exprs):
     """Reset button: put every input back to these expressions."""
     um = design().unitsManager
-    inputs.itemById('style').listItems.item(int(float(exprs['style']))).isSelected = True
+    inputs.itemById('style').listItems.item(opt(exprs, 'style')).isSelected = True
     dd, cust = inputs.itemById('bit'), inputs.itemById('bit_custom')
     e = exprs['bit_d']
     cust.isVisible = False
@@ -871,16 +925,16 @@ def apply_exprs(inputs, exprs):
     glob = exprs['gap'].replace(' ', '') == 'nmj_gap'
     inputs.itemById('gap_global').value = glob
     inputs.itemById('gap').value = um.evaluateExpression(exprs['gap'], 'mm')
-    inputs.itemById('relief').listItems.item(int(float(exprs['relief']))).isSelected = True
-    inputs.itemById('mt_space').listItems.item(int(float(exprs['mt_space']))).isSelected = True
-    inputs.itemById('flip').value = exprs['flip'].strip() not in ('0', '0.0', '')
-    inputs.itemById('count').value = int(float(exprs['count']))
-    edit_state['last_count'] = int(float(exprs['count']))
+    inputs.itemById('relief').listItems.item(opt(exprs, 'relief')).isSelected = True
+    inputs.itemById('mt_space').listItems.item(opt(exprs, 'mt_space')).isSelected = True
+    inputs.itemById('flip').value = ival(exprs['flip'], rnd=True) != 0
+    inputs.itemById('count').value = ival(exprs['count'], 0, 99)
+    edit_state['last_count'] = ival(exprs['count'], 0, 99)
     inputs.itemById('ratio').value = ratio_of(exprs)
     inputs.itemById('size_by').listItems.item(size_mode(size_spec(exprs))).isSelected = True
     for k in ('finger_w', 'depth', 'tenon_t', 'tab_len', 'end_off', 'mt_gap', 'end_gap'):
         inputs.itemById(k).expression = exprs[k]
-    show_for_style(inputs, int(float(exprs['style'])) == 1)
+    show_for_style(inputs, opt(exprs, 'style') == 1)
 
 
 def show_for_style(inputs, mt):
@@ -1303,7 +1357,7 @@ def put(keys, ex, mt):
                 continue                        # nothing a box corner uses
             e = ex[q]
             if q == 'count' and corner and not mt:
-                n = int(float(e))
+                n = ival(e, 0, 99)
                 if n > 0 and (n % 2 == 0 or n < 3):
                     e = str(max(3, n + 1))
                     bumped.append((n, int(e)))
@@ -1464,7 +1518,7 @@ class InputChanged(adsk.core.InputChangedEventHandler):
                 odd_count(inputs, args.input)
             if k in ('gap', 'gap_global'):
                 g = design().userParameters.itemByName('nmj_gap')
-                gv = g.value if g else 0.01
+                gv = g.value if g else GAP_DEFAULT
                 gi, gg = inputs.itemById('gap'), inputs.itemById('gap_global')
                 if k == 'gap' and abs(gi.value - gv) > 1e-9:
                     gg.value = False                           # own number typed: this joint only
@@ -1509,8 +1563,9 @@ class CreateExecute(adsk.core.CommandEventHandler):
 class CreateCreated(adsk.core.CommandCreatedEventHandler):
     def notify(self, args):
         try:
-            for k in BOX_STATE:
-                edit_state.pop(k, None)           # new joints: every setting, 0 = auto as typed
+            for k in BOX_STATE + ('cf', 'marker', 'at_end', 'count', 'hl_data'):
+                edit_state.pop(k, None)           # new joints: every setting, 0 = auto as typed; and nothing of an
+                                                  # edit whose timeline restore failed (it would act as an edit)
             cmd = args.command
             cmd.isExecutedWhenPreEmpted = False      # starting another command = Cancel, not OK (an auto-OK mid-build crashed Fusion)
             cmd.setDialogInitialSize(380, 560)
@@ -1761,6 +1816,11 @@ def ask_heal():
             heal['pending'] = False
 
 
+# the joint's tool bodies changed in number / kind: the old geometry stays until the joint is rebuilt -> an error
+# (red in the timeline), not a warning that is easy to miss
+REBUILD_MSG = 'Geometry NOT updated: double-click the joint and press OK to rebuild.'
+
+
 def compute_group(cf, st):
     boards = group_boards(cf)
     missing = [i for i, b in enumerate(boards) if b is None]
@@ -1770,7 +1830,7 @@ def compute_group(cf, st):
     pidx = [tuple(p) for p in json.loads(cf.customNamedValues.value('pairs'))]
     infos, _, ops = group_tools(boards, pidx, group_specs(cf, len(pidx)), True)
     if ops_key(ops) != cf.customNamedValues.value('ops'):
-        st.addWarning('NMJ_REBUILD', 'This change needs a rebuild: double-click the joint and press OK.')
+        st.addError('NMJ_REBUILD', REBUILD_MSG)
         return
     bf = next(adsk.fusion.BaseFeature.cast(f) for f in cf.features if adsk.fusion.BaseFeature.cast(f))
     bf.startEdit()
@@ -1811,7 +1871,7 @@ class Compute(adsk.fusion.CustomFeatureEventHandler):
             info, tools = jc.build_tools(A, B, spec_from_feature(cf), True)
             keys = [k for k in TOOL_ORDER if tools[k]]
             if keys != cf.customNamedValues.value('tools').split(','):
-                st.addWarning('NMJ_REBUILD', 'This change needs a rebuild: double-click the joint and press OK.')
+                st.addError('NMJ_REBUILD', REBUILD_MSG)
                 return
             bf = next(adsk.fusion.BaseFeature.cast(f) for f in cf.features if adsk.fusion.BaseFeature.cast(f))
             bf.startEdit()
@@ -1870,7 +1930,7 @@ def run(context):
         if panel and not panel.controls.itemById(CREATE_ID):
             ctl = panel.controls.addCommand(c)
             ctl.isPromoted = True
-        for mname in ('nm_flat', 'nm_drawer', 'nm_cabinet', 'nm_edit', 'nm_cutlist', 'nm_trace'):  # own modules; a failure there must not stop NM Joint
+        for mname in ('nm_flat', 'nm_drawer', 'nm_cabinet', 'nm_edit', 'nm_cutlist', 'nm_trace', 'nm_sheet', 'nm_fittest'):  # own modules; a failure there must not stop NM Joint
             try:
                 mod = importlib.reload(importlib.import_module(mname))
                 mod.register(sys.modules[__name__])
@@ -1905,7 +1965,7 @@ def stop(context):
         nmj_update.stop_('NMJoinery')
     except Exception:
         log(traceback.format_exc())
-    for mname in ('nm_trace', 'nm_cutlist', 'nm_edit', 'nm_cabinet', 'nm_drawer', 'nm_flat'):
+    for mname in ('nm_fittest', 'nm_sheet', 'nm_trace', 'nm_cutlist', 'nm_edit', 'nm_cabinet', 'nm_drawer', 'nm_flat'):
         try:
             importlib.import_module(mname).unregister(sys.modules[__name__])
         except Exception:

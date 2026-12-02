@@ -30,11 +30,79 @@ def builder(kind, o):
     M = mod(kind)
     if kind == 'cabinet':
         return M.build
-    return M.build_bank if o['size'] == 1 and int(o['nd']) > 1 else M.build
+    return M.build_bank if M.is_bank(o) else M.build
 
 
-def made(kind, o):
-    """Builds from the dialog values o and adds the edit item. Returns what the build returned."""
+GAP = 5.0           # cm: room between a new build and the models already there
+
+
+def _box(b):
+    """(min, max) corner tuples of a bounding box, or None when it is empty."""
+    if not b:
+        return None
+    lo, hi = b.minPoint, b.maxPoint
+    lo, hi = (lo.x, lo.y, lo.z), (hi.x, hi.y, hi.z)
+    return (lo, hi) if all(a <= c for a, c in zip(lo, hi)) else None
+
+
+def _union(bs):
+    bs = [b for b in bs if b]
+    if not bs:
+        return None
+    return (tuple(min(b[0][i] for b in bs) for i in range(3)), tuple(max(b[1][i] for b in bs) for i in range(3)))
+
+
+def _meet(a, b, tol=1e-4):
+    return all(a[0][i] < b[1][i] - tol and b[0][i] < a[1][i] - tol for i in range(3))
+
+
+def clear_shift(old, new):
+    """How far (cm, along +X) the new build has to move so it is not in or on top of the models already there:
+    0 when it already clears them all, else just past the right side of everything there plus GAP."""
+    new = _union(new)
+    old = [b for b in old if b]
+    if not new or not any(_meet(new, b) for b in old):
+        return 0.0
+    return max(b[1][0] for b in old) + GAP - new[0][0]
+
+
+def clear_of_others(des, n0):
+    """A new build (root occurrences n0 on) that lands in or on the visible models already in the design is moved
+    along +X past them. Returns the shift in cm."""
+    root = des.rootComponent
+    old, new = [], []
+    for i in range(root.occurrences.count):
+        x = root.occurrences.item(i)
+        if i >= n0:
+            new.append(_box(x.boundingBox))
+        elif x.isVisible:
+            old.append(_box(x.boundingBox))
+    for i in range(root.bRepBodies.count):
+        b = root.bRepBodies.item(i)
+        if b.isVisible:
+            old.append(_box(b.boundingBox))
+    dx = clear_shift(old, new)
+    if dx <= 0:
+        return 0.0
+    for i in range(n0, root.occurrences.count):
+        x = root.occurrences.item(i)
+        tf = x.transform2
+        v = tf.translation
+        v.x = v.x + dx
+        tf.translation = v
+        x.transform2 = tf
+    if des.designType == adsk.fusion.DesignTypes.ParametricDesignType:
+        try:
+            if des.snapshots.hasPendingSnapshot:
+                des.snapshots.add()             # capture the position, or the next recompute moves it back
+        except Exception:
+            nm.log('made: position not captured:\n' + traceback.format_exc())
+    return dx
+
+
+def made(kind, o, clear=True):
+    """Builds from the dialog values o and adds the edit item. Returns what the build returned. clear: a new build
+    that lands in or on the models already there is moved along +X past them (not on Edit: that keeps its place)."""
     des = nm.design()
     root, up = des.rootComponent, des.userParameters
     pre = mod('drawer').unique_prefix(des, o['name'])     # the prefix the build is about to take
@@ -64,6 +132,13 @@ def made(kind, o):
         cv.addOrSetValue('tokens', json.dumps([x.entityToken for x in occs]))   # still found after a rename
     except Exception:
         nm.log('edit item not made:\n' + traceback.format_exc())
+    if clear:
+        try:
+            dx = clear_of_others(des, n0)
+            if dx:
+                nm.log('%s %s: moved %.1f mm along X, clear of the models already there' % (LABEL[kind], o['name'], dx * 10))
+        except Exception:
+            nm.log('made: not moved clear:\n' + traceback.format_exc())
     return res
 
 
@@ -104,6 +179,22 @@ def current(rec):
         e = now(pre + k)
         if e is not None and k in o:
             o[k] = e
+    if 'jg' not in o:
+        o['jg'] = 'nmj_gap'        # made before the Glue gap field (2 Dec 2026): it followed nmj_gap, show it as built
+    if True:                       # drawer and cabinet
+        if 'bit' not in o:         # made before the Router bit field (2 Dec 2026): it was drawn for nmj_bit
+            o['bit'], o['bitname'], o['bitnom'] = 'nmj_bit', '', ''
+        p = up.itemByName(pre + 'bit')
+        if p and p.expression.strip() != o['bit'].strip():
+            um = nm.design().unitsManager
+            try:
+                moved = abs(um.evaluateExpression(p.expression, 'mm') - um.evaluateExpression(o['bit'], 'mm')) > 1e-6
+            except Exception:
+                moved = True
+            if moved:              # Change Parameters gave it another size: that is no longer the tool picked
+                o['bit'], o['bitname'], o['bitnom'] = p.expression, '', ''
+    if rec['kind'] == 'drawer' and o.get('multi') and hasattr(M, 'grid_back'):
+        o = M.grid_back(o, lambda k: now(pre + k))     # Multiple: each drawer's W / H parameter
     if rec['kind'] == 'cabinet':
         o['sections'] = [dict(s) for s in o['sections']]
         for i in range(int(o['ns']) - 1):
@@ -138,9 +229,39 @@ def size_changes(rec, old, new):
             return None
         if new.get('pull') == 3 and (mm(old.get('ue', '0 mm')) > TOL) != (mm(new.get('ue', '0 mm')) > TOL):
             return None                         # notch pull: the top edge rounds come or go (sketches added / left out)
-        skip = ({'w', 'd', 'h'} if new['size'] == 1 else set()) | ({'bt'} if same_t(new) else set())
+        skip = ({'w', 'd', 'h'} if new['size'] in (1, 2) else set()) | ({'bt'} if same_t(new) else set())
+        skip |= {'bit', 'bitname', 'bitnom'}              # the bit: its own parameter (its tool name: the comment, in apply)
+        b0, b1 = (old.get('bit') or 'nmj_bit').strip(), (new.get('bit') or 'nmj_bit').strip()
+        if b0 != b1:                            # also nmj_bit -> 6.35 mm: same size, but no longer follows nmj_bit
+            p = up.itemByName(pre + 'bit')
+            if not p:
+                return None                     # made before the Router bit field: build again
+            out.append((p, b1))
+        if 'grid' in diff:                      # Multiple: only cell sizes changed -> their parameters
+            if not (new.get('multi') and old.get('multi') and hasattr(M, 'grid_cells')):
+                return None
+            g0, g1 = M.grid_cells(dict(dflt, **old)), M.grid_cells(dict(dflt, **new))
+            if len(g0) != len(g1) or len(g0[0]) != len(g1[0]):
+                return None
+            for r, (l0, l1) in enumerate(zip(g0, g1), 1):
+                for c, (a, b) in enumerate(zip(l0, l1), 1):
+                    if a[0] != b[0] or (a[3:4] or [''])[0] != (b[3:4] or [''])[0]:
+                        return None             # a drawer ticked / unticked or renamed: build again
+                    for i, k in ((1, 'w'), (2, 'h')):
+                        if not same(a[i], b[i]):
+                            p = direct(up, '%s%s%d_%d' % (pre, k, r, c))
+                            if not p:
+                                return None
+                            out.append((p, b[i]))
+            skip = skip | {'grid'}
     else:
-        skip = {'sections'}
+        skip = {'sections', 'bit', 'bitname', 'bitnom'}
+        b0, b1 = (old.get('bit') or 'nmj_bit').strip(), (new.get('bit') or 'nmj_bit').strip()
+        if b0 != b1:
+            p = up.itemByName(pre + 'bit')
+            if not p:
+                return None                     # made before the Router bit field: build again
+            out.append((p, b1))
         g0, g1 = M.geom(old), M.geom(new)
         secs = M.sections(new)
         if len(M.sections(old)) != len(secs):
@@ -171,6 +292,38 @@ def size_changes(rec, old, new):
     return out
 
 
+def _cname(occ):
+    try:
+        return occ.component.name
+    except Exception:
+        return None
+
+
+def places(rec, found):
+    """Where the old components were: ({component name: transform}, the transform for a new one). By name, not by
+    position: a drawer ticked / unticked or Lay flat on / off changes the list, and by position the drawers after it
+    got another one's place (or none: at the origin). Each old one is known by its name now and by the name it was
+    built with (rec['occs'] = 'Name:1', so a renamed component still finds its place). A new component (no old one of
+    that name, e.g. a flat copy just ticked) takes the first old one's place: the place they all share when they were
+    moved together."""
+    place, tfs = {}, []
+    for i, occ in enumerate(found):
+        if not occ:
+            continue
+        try:
+            tf = occ.transform2
+        except Exception:
+            continue
+        tfs.append(tf)
+        names = [_cname(occ)]
+        if i < len(rec['occs']):
+            names.append(str(rec['occs'][i]).rsplit(':', 1)[0])
+        for n in names:
+            if n and n not in place:
+                place[n] = tf
+    return place, (tfs[0] if tfs else None)
+
+
 def rebuild(rec, new):
     des = nm.design()
     root, up = des.rootComponent, des.userParameters
@@ -187,7 +340,7 @@ def rebuild(rec, new):
         if not occ or not occ.isValid:
             occ = root.occurrences.itemByName(n)
         found.append(occ)
-    place = [occ.transform2 if occ else None for occ in found]      # same order as the build makes them
+    place, spare = places(rec, found)
     memo = {}                                   # per joint settings you changed (NM Box edit): put back after
     for occ in found:
         if not occ:
@@ -223,7 +376,7 @@ def rebuild(rec, new):
     nm.carry_used.clear()
     del nm.carry_failed[:]
     try:
-        made(rec['kind'], new)
+        made(rec['kind'], new, clear=False)     # Edit: back in its own place (below), not moved clear
     finally:
         lost = ['%s: %s' % (k[0], ' / '.join(sorted(k[1]))) for k in memo if k not in nm.carry_used]
         lost = [x for x in lost if not any(f.startswith(x + ' (') for f in nm.carry_failed)] + list(nm.carry_failed)
@@ -234,9 +387,10 @@ def rebuild(rec, new):
         nm.log('edit: own joint settings put back on %d of %d joints' % (len(memo) - len(lost), len(memo)))
     moved = False
     for i in range(n0, root.occurrences.count):
-        tf = place[i - n0] if i - n0 < len(place) else None
+        x = root.occurrences.item(i)
+        tf = place.get(_cname(x), spare)        # by name: ticks / Lay flat can add or drop occurrences
         if tf and not tf.isEqualTo(adsk.core.Matrix3D.create()):
-            root.occurrences.item(i).transform2 = tf
+            x.transform2 = tf
             moved = True
     if moved and des.designType == adsk.fusion.DesignTypes.ParametricDesignType:
         try:
@@ -245,6 +399,19 @@ def rebuild(rec, new):
         except Exception:
             nm.log('edit: position not captured:\n' + traceback.format_exc())
     return lost
+
+
+def bit_comments(rec, new):
+    """The bit parameters' comments name the tool picked (the drawer's, a grid's and each of its drawers')."""
+    try:
+        up = nm.design().userParameters
+        txt = mod('drawer').bit_comment(new)
+        for n in [rec['pre'] + 'bit'] + [n for n in rec['params'] if n.endswith('_bit')]:
+            p = up.itemByName(n)
+            if p and ': ' in p.comment:
+                p.comment = p.comment.split(': ', 1)[0] + ': ' + txt
+    except Exception:
+        nm.log('edit: bit comment not updated:\n' + traceback.format_exc())
 
 
 def apply(cf, new):
@@ -259,6 +426,8 @@ def apply(cf, new):
             except Exception:
                 for p, e in ch:
                     p.expression = e
+        if rec['kind'] == 'drawer':
+            bit_comments(rec, new)
         cf.customNamedValues.addOrSetValue('opts', json.dumps(new))
         return 'sizes'
     lost = rebuild(rec, new)

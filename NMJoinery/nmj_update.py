@@ -29,7 +29,9 @@ _zips = {}          # name -> the downloaded release zip (fetched in the backgro
 
 
 def _ver(s):
-    return tuple(int(n) for n in re.findall(r'\d+', s or '')[:3])
+    """'0.7' -> (0, 7, 0): always three parts, so '0.7' and '0.7.0' are the same version."""
+    v = tuple(int(n) for n in re.findall(r'\d+', s or '')[:3])
+    return v + (0,) * (3 - len(v))
 
 
 def _installed(folder, name):
@@ -150,6 +152,9 @@ class _Show(adsk.core.CustomEventHandler):
     def notify(self, args):
         try:
             d = json.loads(args.additionalInfo)
+            if 'log' in d:                      # a line from the background check, written here on Fusion's thread
+                self.log(d['log'])
+                return
             ui = adsk.core.Application.get().userInterface
             title = '%s update' % self.name
             B = adsk.core.MessageBoxButtonTypes
@@ -188,6 +193,16 @@ class _Show(adsk.core.CustomEventHandler):
 
 
 def _check(name, folder, log, event_id, stop):
+    """Runs on a background thread: no Fusion API call here except fireCustomEvent (the only thread-safe one),
+    so the add-in's log (app.log) is not called from here; log lines go through the event to _Show.notify."""
+    def log(msg):
+        if stop.is_set():
+            return
+        try:
+            adsk.core.Application.get().fireCustomEvent(event_id, json.dumps({'log': msg}))
+        except Exception:
+            pass
+
     time.sleep(DELAY)
     if stop.is_set():
         return

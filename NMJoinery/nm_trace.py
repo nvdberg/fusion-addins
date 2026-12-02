@@ -17,6 +17,7 @@ TOL = 0.002                                     # cm: a name is flat when all it
 nm = None
 last = {'setup': '', 'tool': '', 'depth': '0.5 mm'}
 _tools = None                                   # [(label, Tool)], read once per session (cloud libraries are slow)
+_lib_nums = set()                               # every tool number in the local / cloud libraries (read with _tools)
 
 # 60 deg V-bit, 1/2" D x 1/4" shank (Whiteside 1550 class), used when no 60 deg V-bit is found in any tool library
 BUILT_IN = {
@@ -193,10 +194,20 @@ def _label(t, where):
     return 'T%s %s (%s)' % (n, d.get('description') or '60 deg V-bit', where)
 
 
+def _num(js):
+    try:
+        return int(json.loads(js).get('post-process', {}).get('number') or 0)
+    except Exception:
+        return 0
+
+
 def tools(cam):
-    """60 deg V-bits: this document's first, then the local and cloud libraries, then the built-in one."""
+    """60 deg V-bits: this document's first, then the local and cloud libraries, then the built-in one.
+    The built-in one gets a tool number that no tool in this document or in the libraries has (safety rule:
+    one number is never two different bits)."""
     global _tools
     found, labels = [], set()
+    taken = set()
 
     def add(t, where):
         lb = _label(t, where)
@@ -206,7 +217,9 @@ def tools(cam):
     try:
         lib = cam.documentToolLibrary
         for i in range(lib.count):
-            if _is_vbit(lib.item(i).toJson()):
+            js = lib.item(i).toJson()
+            taken.add(_num(js))
+            if _is_vbit(js):
                 add(lib.item(i), 'this document')
     except Exception:
         nm.log('name trace: document tools:\n' + traceback.format_exc())
@@ -221,7 +234,9 @@ def tools(cam):
                         lib = lm.toolLibraryAtURL(url)
                         name = url.leafName
                         for i in range(lib.count):
-                            if _is_vbit(lib.item(i).toJson()):
+                            js = lib.item(i).toJson()
+                            _lib_nums.add(_num(js))
+                            if _is_vbit(js):
                                 _tools.append((lib.item(i), name))
                     except Exception:
                         nm.log('name trace: library %s:\n%s' % (url.toString(), traceback.format_exc()))
@@ -230,12 +245,65 @@ def tools(cam):
     num = lambda t: json.loads(t.toJson()).get('post-process', {}).get('number') or 0
     for t, where in sorted(_tools, key=lambda x: num(x[0]) == 0):   # numbered tools before T0 ones
         add(t, where)
-    used = {num(t) for _, t in found}
+    used = {num(t) for _, t in found} | taken | _lib_nums
     b = json.loads(json.dumps(BUILT_IN))
     n = next(i for i in [51] + list(range(60, 1000)) if i not in used)   # never the number of another bit
     b['post-process'].update({'number': n, 'diameter-offset': n, 'length-offset': n})
     add(adsk.cam.Tool.createFromJson(json.dumps(b)), 'built in')
     return found
+
+
+SMOOTH = 0.996      # cos 5 deg: edges meeting closer to straight than this are one smooth run (Fusion chains them)
+
+
+def _shared(a, b):
+    """The vertex where edges a and b meet (None if they don't)."""
+    k = lambda v: (round(v.geometry.x, 5), round(v.geometry.y, 5), round(v.geometry.z, 5))
+    for va in (a.endVertex, a.startVertex):
+        for vb in (b.startVertex, b.endVertex):
+            if k(va) == k(vb):
+                return va
+    return None
+
+
+def _dir(e, v, arriving):
+    """Unit tangent of edge e at its vertex v: the way it runs into v (arriving) or out of v."""
+    ev = e.evaluator
+    _, p0, p1 = ev.getParameterExtents()
+    _, q0 = ev.getPointAtParameter(p0)
+    _, q1 = ev.getPointAtParameter(p1)
+    at_end = q1.distanceTo(v.geometry) < q0.distanceTo(v.geometry)     # v sits at the curve's p1 end
+    _, d = ev.getFirstDerivative(p1 if at_end else p0)
+    d.normalize()
+    if at_end != arriving:       # forward at the end arrives at v; forward at the start leaves v
+        d.scaleBy(-1)
+    return d
+
+
+def smooth(a, b):
+    """True when edge b carries on from edge a without a corner."""
+    v = _shared(a, b)
+    if v is None:
+        return False
+    try:
+        return _dir(a, v, True).dotProduct(_dir(b, v, False)) > SMOOTH
+    except Exception:
+        return False
+
+
+def smooth_runs(st):
+    """A stroke (edges in drawing order) split at its corners. A closed smooth loop ("0", "O") is one run."""
+    if not st:
+        return []
+    runs = [[st[0]]]
+    for a, b in zip(st, st[1:]):
+        if smooth(a, b):
+            runs[-1].append(b)
+        else:
+            runs.append([b])
+    if len(runs) > 1 and len(st) > 2 and smooth(st[-1], st[0]):     # closed: the last run carries on into the first
+        runs[0] = runs.pop() + runs[0]
+    return runs
 
 
 # ------------------------------------------------------------------------------------------------- the operation
@@ -244,8 +312,10 @@ def make(setup, tool, depth_expr):
     names, skipped = names_for(setup)
     if not names:
         return None, 0, 0, skipped
-    # one chain per edge: a Fusion chain only follows tangent edges from its first edge, and letters have corners
-    chains = [[e] for n in names for st in strokes(n) for e in st]
+    # one chain per smooth run: a Fusion chain follows tangent edges from its first edge by itself, so one chain per
+    # edge cut a round letter once per edge (a "0" of 9 arcs = 9 times, 1 Dec 2026); letters with corners need a
+    # chain per run between the corners
+    chains = [run for n in names for st in strokes(n) for run in smooth_runs(st)]
     op = None
     for i in range(setup.operations.count):
         o = setup.operations.item(i)

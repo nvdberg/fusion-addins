@@ -394,7 +394,11 @@ def mt_sizes(J, s, notes):
         raise JointError('Fixed tenon spacing needs a gap bigger than 0 mm.')
     gap_for = lambda w: 0.5 * w if space == SPACE_AUTO else (w if space == SPACE_EVEN else fixed_g)
     if k < 1:
-        k = max(1, int(round(usable / MT_MAX_TENON)))
+        # one per ~125 mm, but add tenons where one would come out wider than MT_MAX_TENON (gaps counted)
+        r = usable / MT_MAX_TENON
+        need = (r + 0.5) / 1.5 if space == SPACE_AUTO else ((r + 1) / 2 if space == SPACE_EVEN
+                                                             else (usable + fixed_g) / (MT_MAX_TENON + fixed_g))
+        k = max(1, int(round(r)), int(math.ceil(need - 1e-9)))
         w = tl if tl > 0 else (bit if space == SPACE_FIXED else 0)
         if w > 0:                                           # as many as fit with these gaps
             k = max(1, min(k, int((usable + gap_for(w)) / (w + gap_for(w)) + 1e-9)))
@@ -424,6 +428,17 @@ def mt_sizes(J, s, notes):
                          'tenon' % (J['A'].name, J['a_thick'] * 10))
         elif left < MT_MIN_BOTTOM:
             notes.append('only %.1f mm of %s left behind the mortise' % (left * 10, J['A'].name))
+
+
+def _blind_tab_notes(J, gap, notes):
+    """Blind tab-and-slot (not M&T): a note only, no geometry change. Keep MT_MIN_BOTTOM of A behind the slot."""
+    a, d = J['a_thick'], J['depth']
+    left = a - d - gap      # the 1/3-1/2 groove rule is for grooves / dados, not tab slots (drawer fronts use 3/4)
+    if left < 0:
+        notes.append('the blind slots break through %s (Depth + gap > %.1f mm): use Depth 0 for through tabs'
+                     % (J['A'].name, a * 10))
+    elif left < MT_MIN_BOTTOM:
+        notes.append('only %.1f mm of %s left behind the blind slots' % (left * 10, J['A'].name))
 
 
 def build_tools(body_a, body_b, spec=None, fixed_roles=False):
@@ -497,12 +512,16 @@ def build_tools(body_a, body_b, spec=None, fixed_roles=False):
                     join_b.append(fr.box(tab))
                 if (s1 - s0) + 2 * gap < s['bit_d'] - 1e-6:
                     bld.notes.append('slot %.1f mm is narrower than the bit' % ((s1 - s0 + 2 * gap) * 10))
-            elif relief in BONES or (mt and relief):   # shoulders on B: corners at the tab roots
+            elif relief in BONES or relief == RELIEF_ROUND or (mt and relief):
+                # shoulders on B: corners at the tab roots. Rounded too: B is cut along its own thickness, so an
+                # unrelieved root keeps a bit-radius fillet that stands on A's sharp slot rim (~2 mm proud).
                 w = bld.walls(rng, J['inside_B'])
                 g = bld.grow(rng, w, 0.0)
                 cut_b += bld.dogbones(g, w, ax_b)
                 if (s1 - s0) < s['bit_d'] - 1e-6 and w[0][0] and w[0][1]:
                     bld.notes.append('gap between tabs %.1f mm is narrower than the bit' % ((s1 - s0) * 10))
+    if J['mode'] == 'butt' and not mt and not J['through']:
+        _blind_tab_notes(J, gap, bld.notes)
     tools = {'cutA': union(cut_a), 'joinB': union(join_b), 'cutB': union(cut_b)}
     tabs = [x for x in segs if x[2] == 'B']
     info = {'mode': J['mode'], 'A': A, 'B': B,
@@ -513,8 +532,11 @@ def build_tools(body_a, body_b, spec=None, fixed_roles=False):
             'depth_mm': round((region[2][1] - region[2][0]) * 10, 2),
             'fingers': (fr, fingers, bld.bones),
             'bit_axis': (ax_a, ax_b), 'notes': sorted(set(bld.notes)), 'style': STYLE_MT if mt else STYLE_AUTO,
-            'thick_mm': (round((J['region'][2][1] - J['region'][2][0] if J['mode'] == 'corner' else J['a_thick']) * 10, 2),
-                         round((J['region'][1][1] - J['region'][1][0]) * 10, 2))}
+            # (A, B) board thickness. corner: region[1] runs along A's thin normal, region[2] along B's.
+            # butt: A = a_thick, B = region[1] (across B's end face, before a tenon_t narrowing).
+            'thick_mm': ((round((J['region'][1][1] - J['region'][1][0]) * 10, 2),
+                          round((J['region'][2][1] - J['region'][2][0]) * 10, 2)) if J['mode'] == 'corner' else
+                         (round(J['a_thick'] * 10, 2), round((J['region'][1][1] - J['region'][1][0]) * 10, 2)))}
     if mt:
         info.update({'tenon_t_mm': round(s['tenon_t'] * 10, 2), 'shoulder_mm': round(s['end_off'] * 10, 2),
                      'tenon_gap_mm': round((tabs[1][0] - tabs[0][1]) * 10, 2) if len(tabs) > 1 else 0.0,
@@ -523,7 +545,7 @@ def build_tools(body_a, body_b, spec=None, fixed_roles=False):
 
 
 DEFAULTS = {
-    'gap': 0.01,        # clearance per side of each finger/tab (cm) = 0.1 mm
+    'gap': 0.02,        # clearance per side of each finger/tab (cm) = 0.2 mm (fit test 1 Dec 2026)
     'bit_d': 0.635,     # 1/4" bit
     'relief': RELIEF_DOGBONE,
     'count': 0,         # 0 = auto (finger width ~ ratio x board thickness, odd count for corners)

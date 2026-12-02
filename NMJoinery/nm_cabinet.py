@@ -30,13 +30,18 @@ DEFAULTS = {
     'bk': '6 mm', 'bgd': '6 mm', 'bin': '10 mm', 'base': 0, 'kh': '100 mm', 'kd': '75 mm', 'top': 0, 'sw': '100 mm',
     'rev': '3.175 mm', 'ft': '18 mm', 'joints': 0, 'relief': 1, 'fr': 2.0, 'flat': True, 'ns': 1, 'units': 0, 'bstyle': 0,
     'rails': False, 'nh': '90 mm', 'fpos': 0, 'dfront': 0, 'em': '3.175 mm', 'eov': '6.35 mm',
+    'bit': 'nmj_bit', 'bitname': '', 'bitnom': '',   # the router bit: back groove, tab joints, its drawers
+    'jg': '0.2 mm',               # glue gap per side: tab joints, back groove, its drawers
     'engrave': False,             # 0.10.0: part names on the drawer boards (the carcass comes later)
     'sections': [dict(SECTION) for _ in range(MAX_SECTIONS)],
 }
 COMMENTS = {
     'w': 'outside width', 'h': 'outside height (floor to top, base included)', 'd': 'outside depth (sides)',
+    'bit': 'router bit diameter (tab joint dogbones, back groove width; its drawers follow it)',
+    'jg': 'glue gap per side (tab joints, back groove; its drawers follow it)',
     't': 'carcass board thickness', 'bk': 'back panel thickness', 'bgd': 'back groove depth',
-    'bin': 'back panel set in from the back edge', 'nh': 'hanging rail height (rails behind the back panel)', 'gg': 'groove clearance per side', 'ge': 'room at panel edges',
+    'bin': 'back panel set in from the back edge', 'nh': 'hanging rail height (rails behind the back panel)', 'gg': 'groove clearance per side', 'bgw': 'back groove width (back + clearance, at least the bit)', 'ge': 'room at panel edges',
+    'bc': 'back panel corner chamfer (clears the round groove ends the bit leaves)',
     'rev': 'gap between fronts (doors / drawer fronts)', 'ft': 'door / false front thickness',
     'em': 'inset fronts: gap to the opening, all round', 'eov': 'partial overlay: fronts lap the opening edges by this',
     'kh': 'toe kick / plinth height', 'kd': 'toe kick / plinth set back from the front', 'sw': 'stretcher width',
@@ -50,6 +55,20 @@ COMMENTS = {
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAST = os.path.join(HERE, 'nm_cabinet_last.json')
 nm = None           # the NMJoinery module (set by register)
+
+
+def _vis(inp, on):
+    """Show / hide only when it changes: every change redraws the dialog and moves the typing cursor to the front."""
+    on = bool(on)
+    if inp.isVisible != on:
+        inp.isVisible = on
+
+
+def _text(inp, html):
+    """Set a text box only when the text changes (same reason as _vis)."""
+    if inp.formattedText != html:
+        inp.formattedText = html
+
 
 
 def drw():
@@ -125,12 +144,14 @@ def drawer_opts(o, k, P=None, g=None):
     sl = slide_length(sp, g['id'] - back, um.evaluateExpression(d['sl'], 'mm') * 10)
     names = [i for i, s in enumerate(secs) if s['kind'] == 0]
     name = o['name'] + (' drawer' if len(names) == 1 else ' S%d drawer' % (k + 1))
-    d.update(size=1, nd=int(sct['nd']), heights=int(sct['heights']), step=sct['step'], slide=int(sct['slide']), slide_id=sp['id'],
+    d.update(size=1, nd=int(sct['nd']), cols='1', heights=int(sct['heights']), step=sct['step'], slide=int(sct['slide']), slide_id=sp['id'],
              name=name, ow=ow, oh=oh, od=od, sl=num(sl), top=False, flat=o['flat'], engrave=bool(o.get('engrave')), joints=int(o['joints']), fr=float(o.get('fr', 2.0)),
              ff=not face, front=2 if face else 1, ft=e('{ft}') if P else o['ft'], rev=rev,
              fs='%s - %s / 2' % (t, rev),
              ftop='%s - %s / 2' % (t if k == 0 else '%s / 2' % t, rev),
              fb='%s - %s / 2' % (t if k == n - 1 else '%s / 2' % t, rev))
+    d.update(bit=e('{bit}') if P else (o.get('bit') or 'nmj_bit'), jg=e('{jg}') if P else (o.get('jg') or 'nmj_gap'),
+             bitname=o.get('bitname', ''), bitnom=o.get('bitnom', ''))      # the cabinet's bit and glue gap
     if face:                # the box front is the face: inset / partial / full overlay as the cabinet's fronts
         d.update(epos=p, ect=t, efo='%s / 2' % rev, _yface=p != 0, et=e('{ft}') if P else o['ft'])
         if p == 0:
@@ -167,11 +188,20 @@ def check(o):
     t = g['t']
     if min(g['w'], g['h'], g['d'], t, v(o['bk'])) <= 0:
         return ['Sizes and thicknesses must be more than 0.']
+    out = drw().bit_problems(o)
+    try:
+        if not 0 <= v(o.get('jg') or 'nmj_gap') <= 1:
+            out.append('Glue gap per side must be 0 to 1 mm (0.2 mm = 0.4 mm total play).')
+    except Exception:
+        out.append('Glue gap per side: type a size, e.g. 0.2 mm.')
+    if out:
+        return out              # the drawers follow these two: one message, not one per section
     if g['iw'] < 100 or g['id'] < 100:
         out.append('The cabinet is too small inside (less than 100 mm wide or deep).')
     solid = int(o.get('bstyle', 0)) == 1
-    if not solid and not (1.5 <= v(o['bgd']) < t - 3):
-        out.append('Back groove depth must be between 1.5 mm and the board thickness minus 3 mm.')
+    if not solid and not (t / 3 - 0.05 <= v(o['bgd']) <= t / 2 + 0.05):     # user rule: 1/3 to 1/2 of the board
+        out.append('Back groove depth must be 1/3 to 1/2 of the board thickness (%.1f to %.1f mm), so the board '
+                   'stays strong.' % (t / 3, t / 2))
     if not solid and v(o['bin']) < 0:
         out.append('Back set in must be 0 or more.')
     if rails(o) and not (30 <= v(o['nh']) <= (g['z1'] - g['z0']) / 2 - 10):
@@ -231,7 +261,10 @@ def build(o):
               (('em',) if p == 0 else ('eov',) if p == 1 else ())]
     if not solid:                               # with hanging rails the back sits right in front of them
         params += [('bin', '{t}' if rl else o['bin'])] + ([('nh', o['nh'])] if rl else [])
-    params += ([] if solid else [('gg', 'nmj_gap')]) + [('ge', '1 mm')]
+    params += [('bit', o.get('bit') or 'nmj_bit'), ('jg', o.get('jg') or 'nmj_gap')]   # this cabinet's bit and glue gap
+    params += ([] if solid else [('gg', '{jg}'), ('bgw', 'max({bk} + 2 * {gg}; {bit})')]) + [('ge', '1 mm')]
+    if not solid:             # 45 deg corner chamfer on the back panel: clears the round groove ends (bit radius)
+        params.append(('bc', '{bgd} - 2 * {ge} + {bit} / 2 + 0.3 mm'))
     if base in (0, 1):
         params += [('kh', o['kh']), ('kd', o['kd'])]
     if top == 1:
@@ -247,7 +280,7 @@ def build(o):
         params += [('pin', '37 mm'), ('pp', '32 mm'), ('pdia', '5 mm'), ('pdep', '10 mm'), ('pm', '64 mm')]
     exp = lambda e: re.sub(r'\{(\w+)\}', lambda m: P + m.group(1), e)
     for k, e in params:
-        c = COMMENTS.get(k) or ('section %s opening height (1 = top)' % k[1:] if k[0] == 's' else
+        c = dr.bit_comment(o) if k == 'bit' else COMMENTS.get(k) or ('section %s opening height (1 = top)' % k[1:] if k[0] == 's' else
                                 'section %s: bottom of its opening' % k[1:])
         up.add(P + k, VI(exp(e)), 'mm', '%s: %s' % (o['name'], c))
 
@@ -300,6 +333,8 @@ def build(o):
     exprs = dict(nm.DEFAULT_EXPR)
     exprs['relief'] = str(int(o['relief']))
     exprs['ratio'] = '%g' % float(o.get('fr', 2.0))
+    exprs['gap'] = P + 'jg'                       # the cabinet's own glue gap and bit (not nmj_gap / nmj_bit)
+    exprs['bit_d'] = P + 'bit'
     if not butt:
         made, lines = nm.create_all([b.createForAssemblyContext(occ) for b in jointed], exprs)
     else:                                       # plain panels: Domino, dowels, screws
@@ -317,10 +352,13 @@ def build(o):
     body = m.body
     if not solid:
         grooved = [body('Left'), body('Right'), body('Bottom')] + ([body('Top')] if top == 0 else [])
-        m.box('Back groove', '{t} - {bgd}', '{id} - {gg}', '{w} - {t} + {bgd}', '{id} + {bk} + {gg}', '{z0} - {bgd}',
+        m.box('Back groove', '{t} - {bgd}', '{id} - {gg}', '{w} - {t} + {bgd}', '{id} - {gg} + {bgw}', '{z0} - {bgd}',
               '{z1} + {bgd}' if top == 0 else '{h} + 1 mm', CUT, grooved)
-        m.box('Back', '{t} - {bgd} + {ge}', '{id}', '{w} - {t} + {bgd} - {ge}', '{id} + {bk}', '{z0} - {bgd} + {ge}',
-              '{z1} + {bgd} - {ge}' if top == 0 else '{h}')
+        back = m.box('Back', '{t} - {bgd} + {ge}', '{id}', '{w} - {t} + {bgd} - {ge}', '{id} + {bk}',
+                     '{z0} - {bgd} + {ge}', '{z1} + {bgd} - {ge}' if top == 0 else '{h}')
+        zlo = back.boundingBox.minPoint.z       # stretchers: the groove runs out at the top, square top corners
+        m.corner_chamfer(back, 1, '{bc}', 'Back corners',
+                         None if top == 0 else lambda e: abs(e.startVertex.geometry.z - zlo) < 1e-4)
     for k, j, z in loose:
         m.box('Shelf %d.%d' % (k, j), '{t} + {ge}', '%s + {ge}' % shelf_y(p, secs[k - 1]), '{w} - {t} - {ge}',
               '{id} - {ge}', z, '%s + {t}' % z)
@@ -346,6 +384,12 @@ def build(o):
         else:
             m.box('Door %d left' % k, x0, y0, '{w} / 2 - {rev} / 2', y1, z0, z1)
             m.box('Door %d right' % k, '{w} / 2 + {rev} / 2', y0, x1, y1, z0, z1)
+    lines.insert(0, dr.bit_line(o))
+    if not solid:
+        bgw, bk = up.itemByName(P + 'bgw').value * 10, up.itemByName(P + 'bk').value * 10
+        if bgw > bk + 2 * up.itemByName(P + 'gg').value * 10 + 0.01:
+            lines.insert(1, 'Note: the back groove is %.2f mm wide (the bit) for a %.1f mm back, so the back sits '
+                            'loose (%.1f mm play): glue or shim it, or a thicker back / smaller bit.' % (bgw, bk, bgw - bk))
     lines.insert(0, '%s: parameters %s* (Modify > Change Parameters)' % (o['name'], P))
     lines.insert(1, 'Outside %g x %g x %g mm, %g mm boards; inside %g wide x %g deep; %s; %s; %s back'
                  % (g['w'], g['h'], g['d'], g['t'], g['iw'], g['id'], BASES[base].split(' (')[0].lower(),
@@ -473,7 +517,7 @@ TIPS = {
              'thickness, flush with the back edge. The grooved back sits right in front of them.',
     'nh': 'Height of each hanging rail.',
     'bk': 'Back panel thickness (1/4" ply is 6 mm; a solid back is usually the board thickness).', 'bgd': 'How deep the back groove goes into the sides, top '
-    'and bottom.', 'bin': 'Back groove set in from the back edge (room to scribe to the wall).',
+    'and bottom: 1/3 to 1/2 of the board thickness, so the board stays strong.', 'bin': 'Back groove set in from the back edge (room to scribe to the wall).',
     'fpos': 'Where the drawer faces and doors sit. Inset: inside the openings, a gap all round (the drawer slides '
             'go one face thickness back). Partial overlay: they lap over the opening edges. Full overlay: they cover '
             'the carcass edges, half the gap short of the outside.',
@@ -504,7 +548,7 @@ SEC_TIPS = {
     'dn': 'One or two doors.',
 }
 DEFAULT_PRESET = '(NM Drawer defaults)'
-VALUE_KEYS = ('w', 'h', 'd', 't', 'kh', 'kd', 'sw', 'bk', 'bgd', 'bin', 'nh', 'ft', 'rev', 'em', 'eov')
+VALUE_KEYS = ('w', 'h', 'd', 't', 'kh', 'kd', 'sw', 'bk', 'bgd', 'bin', 'nh', 'ft', 'rev', 'em', 'eov', 'jg')
 note = ''
 
 
@@ -558,6 +602,8 @@ def add_inputs(inputs, o):
     memo.clear()
     drw()._dropdown(inputs, 'units', 'Units', drw().UNITS, int(o.get('units', 0))).tooltip = drw().UNITS_TIP
     drw().add_err(inputs)
+    drw().add_bit(inputs, o)               # router bit + glue gap at the top, as in NM Drawer: what it is cut for
+    val(inputs, 'jg', 'Glue gap / side')
     g = inputs.addGroupCommandInput('g_cab', 'Cabinet')
     c = g.children
     _tip(c.addStringValueInput('name', 'Name', o['name']))
@@ -625,6 +671,7 @@ def read(inputs):
     o['fr'] = round(it('fr').value, 2)
     o['units'] = 1 if drw().inch(inputs) else 0
     o['rails'] = it('rails').value
+    o['bit'], o['bitname'], o['bitnom'] = drw().bit_choice(it)
     o['sections'] = []
     for i in range(1, MAX_SECTIONS + 1):
         dp = it('dp%d' % i).selectedItem.name
@@ -640,28 +687,37 @@ def read(inputs):
 def show(inputs):
     it = inputs.itemById
     base, top, ns = it('base').selectedItem.index, it('top').selectedItem.index, it('ns').value
-    it('kh').isVisible = it('kd').isVisible = base in (0, 1)
-    it('sw').isVisible = top == 1
+    bp = it('bitpick')
+    _vis(it('bit_custom'), bool(bp.selectedItem) and bp.selectedItem.index > 0)
+    _on = base in (0, 1)
+    _vis(it('kh'), _on)
+    _vis(it('kd'), _on)
+    _vis(it('sw'), top == 1)
     groove = it('bstyle').selectedItem.index == 0
-    it('bgd').isVisible = it('rails').isVisible = groove
-    it('bin').isVisible = groove and not it('rails').value       # rails: the back sits right in front of them
-    it('nh').isVisible = groove and it('rails').value
-    it('relief').isVisible = it('fr').isVisible = it('joints').selectedItem.index == 0
+    _on = groove
+    _vis(it('bgd'), _on)
+    _vis(it('rails'), _on)
+    _vis(it('bin'), groove and not it('rails').value)  # rails: the back sits right in front of them
+    _vis(it('nh'), groove and it('rails').value)
+    _on = it('joints').selectedItem.index == 0
+    _vis(it('relief'), _on)
+    _vis(it('fr'), _on)
     false_fronts = it('dfront').selectedItem.index == 1
     fp = 2 if false_fronts else it('fpos').selectedItem.index
     it('fpos').isEnabled = not false_fronts            # separate false fronts: full overlay only
-    it('em').isVisible, it('eov').isVisible = fp == 0, fp == 1
+    _vis(it('em'), fp == 0)
+    _vis(it('eov'), fp == 1)
     for i in range(1, MAX_SECTIONS + 1):
-        it('g_s%d' % i).isVisible = i <= ns
+        _vis(it('g_s%d' % i), i <= ns)
         kind = it('k%d' % i).selectedItem.index
         last = i == ns
         it('sh%d' % i).isEnabled = not last
         for k in ('nd', 'ht', 'sl', 'dp'):
-            it('%s%d' % (k, i)).isVisible = kind == 0
-        it('st%d' % i).isVisible = kind == 0 and it('ht%d' % i).selectedItem.index == 1
-        it('dn%d' % i).isVisible = kind == 1
-        it('nsh%d' % i).isVisible = kind in (1, 2)
-        it('adj%d' % i).isVisible = kind in (1, 2) and it('nsh%d' % i).value > 0
+            _vis(it('%s%d' % (k, i)), kind == 0)
+        _vis(it('st%d' % i), kind == 0 and it('ht%d' % i).selectedItem.index == 1)
+        _vis(it('dn%d' % i), kind == 1)
+        _vis(it('nsh%d' % i), kind in (1, 2))
+        _vis(it('adj%d' % i), kind in (1, 2) and it('nsh%d' % i).value > 0)
     try:                                        # the last section: show the height it gets
         g = geom(read(inputs))
         it('sh%d' % ns).expression = drw().fmt(g['s'][-1], drw().inch(inputs))
@@ -673,7 +729,7 @@ memo = {}           # units toggle: text before the last switch, per input
 
 
 def unit_ids():
-    return VALUE_KEYS + tuple('%s%d' % (k, i) for i in range(1, MAX_SECTIONS + 1) for k in ('sh', 'st'))
+    return VALUE_KEYS + ('bit_custom',) + tuple('%s%d' % (k, i) for i in range(1, MAX_SECTIONS + 1) for k in ('sh', 'st'))
 
 
 class Changed(adsk.core.InputChangedEventHandler):
@@ -682,6 +738,10 @@ class Changed(adsk.core.InputChangedEventHandler):
             inputs = args.input.parentCommand.commandInputs   # args.inputs is only the group for grouped inputs
             if args.input.id == 'units':
                 drw().to_units(inputs, unit_ids(), memo)
+            if args.input.id == 'bitpick':         # a tool: its library size, ready to overwrite with the caliper reading
+                k, tools = (args.input.selectedItem.index if args.input.selectedItem else 0), drw()._tools
+                if 1 <= k <= len(tools):
+                    inputs.itemById('bit_custom').expression = drw().fmt(tools[k - 1][0] * 10, drw().inch(inputs))
             if args.input.id == 'bstyle':          # solid back: board thickness; groove: 1/4" ply
                 bk, t = inputs.itemById('bk'), inputs.itemById('t')
                 if args.input.selectedItem.index == 1 and bk.value < t.value - 1e-9:
@@ -699,12 +759,12 @@ class Validate(adsk.core.ValidateInputsEventHandler):
         try:
             bad = check(read(args.inputs))
             args.areInputsValid = not bad
-            args.inputs.itemById('msg').formattedText = '<br>'.join(bad)
+            _text(args.inputs.itemById('msg'), '<br>'.join(bad))
             drw().show_err(args.inputs, bad)
         except Exception:
             args.areInputsValid = False
             try:
-                args.inputs.itemById('msg').formattedText = 'A value is not a valid size (use e.g. 600 mm).'
+                _text(args.inputs.itemById('msg'), 'A value is not a valid size (use e.g. 600 mm).')
                 drw().show_err(args.inputs, ['a value is not a valid size (use e.g. 600 mm or 23.5 in).'])
             except Exception:
                 pass

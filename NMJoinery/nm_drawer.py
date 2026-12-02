@@ -19,8 +19,10 @@ JOINTS = ['Finger joints and tabs (CNC)', 'None: butt joints (Domino, dowels, sc
 BOTTOMS = ['Between the 4 walls (tabs into them with finger joints)', 'In a groove (slides in, e.g. plywood)']
 PULLS = ['None', 'Finger pull (scoop in the top edge)', 'Hand hole (slot)', 'Notch in the top edge (rounded corners)']
 SCREWS = ['None', '2 holes', '4 holes']
-SIZES = ['Box outside sizes', 'Cabinet opening + slides']
-FRONTS = ['Plain box front', 'False front (separate board, screwed on)', 'Box front is the drawer face']
+SIZES = ['Box outside sizes', 'Cabinet opening + slides', 'Box outside minus slides']   # index = saved value: add at the end
+MINUS = 2           # 'Box outside minus slides': a face / space size (typed or picked) - slides = the box
+FRONTS = ['Plain box', 'Box + false front (separate board, screwed on)', 'Box front is the drawer face']
+SIZE_WORD = ['space', 'false front', 'face']     # minus slides: what Width / Height are, per box type
 EJOINTS = ['Blind tabs (hidden)', 'Through tabs (show on the face)', 'Butt (no joint into the face)']
 EPOS = ['Inset (inside the opening)', 'Partial overlay (laps the opening edge)', 'Full overlay (covers the cabinet edge)']
 # side-mount slides: id (stored with the drawer, so the list can grow), name, gap per side (default), allowed gap range
@@ -95,9 +97,14 @@ def has_face(o):
     return int(o.get('front', 0)) == 2 and not o.get('ff')
 
 
+def slide_mode(o):
+    """Opening mode or 'Box outside minus slides': the box width comes from a size minus the slide gaps."""
+    return o['size'] in (1, MINUS)
+
+
 def has_slides(o):
-    """Opening mode with real slides (not 'No slides')."""
-    return o['size'] == 1 and not SLIDES[o['slide']].get('none')
+    """Opening mode or minus-slides mode, with real slides (not 'No slides')."""
+    return slide_mode(o) and not SLIDES[o['slide']].get('none')
 
 
 EPOS_KEYS = {0: ('em',), 1: ('eov',), 2: ('ect', 'efo')}
@@ -118,6 +125,8 @@ def face_params(o):
     """The drawer's face parameters (key, {key} expression): overhangs past the box sides / top / bottom."""
     if o.get('_face_given'):                      # a bank drawer: worked out from the bank's parameters
         return [('es', o['es']), ('etop', o['etop']), ('eb', o['eb'])]
+    if o['size'] == MINUS:
+        return [('eb', o['eb']), ('es', '{sg}'), ('etop', '0 mm')]   # the face = the picked size, eb below the box
     if o['size'] == 1:
         if flush_inset(o):
             return [('em', o['em']), ('ep', '-{em}'), ('es', '0 mm'), ('etop', '{ot} + {ep}'), ('eb', '0 mm')]
@@ -132,6 +141,8 @@ def face_mm(o, v):
     """Face overhangs (sides, top, bottom) in mm from the dialog values v (mm)."""
     if o.get('_face_given'):
         return v['es'], v['etop'], v['eb']
+    if o['size'] == MINUS:
+        return v['sg'], 0, v['eb']
     if o['size'] == 1 and flush_inset(o):
         return 0, v['ot'] - v['em'], 0
     if o['size'] == 1:
@@ -148,15 +159,30 @@ VSTOCK = [('1/2" ply (12 mm)', '12 mm'), ('1/4" ply (6 mm)', '6 mm'), ('Other', 
 DEFAULTS = {
     'size': 0, 'ow': '560 mm', 'oh': '150 mm', 'od': '520 mm', 'slide': 0, 'slide_id': 'lv61080', 'sg': '13.1 mm', 'sl': '500 mm',
     'ot': '6 mm', 'ob': '6.35 mm', 'marks': True, 'spos': 0, 'sh': '46.04 mm',
-    'sline': '44 mm', 'sback': '5.2 mm',
+    'sline': '44 mm', 'sback': '5.2 mm', 'obl': False, 'bl': '17 in',
+    # box outside minus slides: the face / space (typed or picked in the model) and what comes off the height
+    'mw': '500 mm', 'mh': '150 mm',
     'name': 'Drawer', 'layout': 0, 'joints': 0, 'w': '450 mm', 'd': '400 mm', 'h': '125 mm', 't': '12 mm', 'relief': 1, 'fr': 2.0, 'top': False,
+    # glue gap per side (2 Dec 2026): fingers / tabs, bottom groove, divider dados; 0.2 mm/side = 0.4 mm total (fit test)
+    'jg': '0.2 mm',
+    # router bit (2 Dec 2026): the drawer's own, so two sets cut with different bits each keep theirs. 'nmj_bit' =
+    # follow the document's bit (what drawers did before). bitname: the tool picked from the NM Shop Library
+    # ("T3: Amana 46170-K ..."), '' = a typed size
+    'bit': 'nmj_bit', 'bitname': '', 'bitnom': '',
     'bottom': 0, 'bt': '12 mm', 'gd': '6 mm', 'gh': '10 mm',
-    'div_fb': 0, 'div_lr': 0, 'vt': '12 mm', 'vd': '6 mm', 'vdrop': '10 mm',
+    'divs': False, 'div_fb': 0, 'div_lr': 0, 'vt': '12 mm', 'vd': '6 mm', 'vdrop': '10 mm',
     'pull': 0, 'pw': '80 mm', 'pd': '25 mm', 'hl': '100 mm', 'hh': '30 mm', 'pz': '40 mm',
     # notch pull (0.9.0): the kitchen-island handle, 5 x 1 3/4 in, 1/2 in corners, 1/4 in where it meets the top edge
     'uw': '127 mm', 'uh': '44.45 mm', 'ur': '12.7 mm', 'ue': '6.35 mm',
     'ff': False, 'ft': '18 mm', 'fs': '10 mm', 'ftop': '10 mm', 'fb': '10 mm', 'holes': 2, 'hd': '4.5 mm',
     'flat': False, 'nd': 1, 'heights': 0, 'step': '25 mm', 'rev': '3.175 mm', 'units': 0,
+    # rows / columns (1 Dec 2026): drawers across each row, top row first ("2, 1" = 2 on top, 1 below), and the
+    # partition between two drawers side by side (their slides mount on it)
+    'cols': '1', 'pt': '18 mm',
+    # Multiple (1 Dec 2026, box sizes / minus slides): a grid, rows below each other, columns side by side; each cell
+    # [ticked, width, height] (unticked = that space left empty), top row first; the gap between them
+    'multi': False, 'grows': 1, 'gcols': 2, 'grid': [], 'cgap': '3.175 mm',
+    'single_name': '',      # Multiple: the Name field's own text (the group is called GRID_NAME, each drawer its own)
     # box front = drawer face (0.9.0): overhangs (box sizes), joint into the face, place in the opening
     'front': 0, 'es': '13.1 mm', 'etop': '50.8 mm', 'eb': '6.35 mm', 'esame': False, 'ejoint': 0, 'efrac': 0.75,
     'epos': 0, 'em': '3.175 mm', 'eov': '9.525 mm', 'ect': '18 mm', 'efo': '1.5875 mm', 'et': '12 mm',
@@ -168,8 +194,9 @@ DROPDOWNS = ('size', 'slide', 'spos', 'heights', 'layout', 'joints', 'relief', '
 FACE_KEYS = ('es', 'etop', 'eb', 'em', 'eov', 'ect', 'efo', 'et')
 OPENING_KEYS = ('ow', 'oh', 'od', 'sg', 'sl', 'ot', 'ob')
 MARK_KEYS = ('sh', 'sline', 'sback')
-VALUE_KEYS = OPENING_KEYS + MARK_KEYS + ('w', 'd', 'h', 't', 'bt', 'gd', 'gh', 'vt', 'vd', 'vdrop', 'pw', 'pd', 'hl', 'hh', 'pz',
-              'uw', 'uh', 'ur', 'ue', 'ft', 'fs', 'ftop', 'fb', 'hd', 'step', 'rev', 'eh') + FACE_KEYS
+MINUS_KEYS = ('mw', 'mh')          # 'mhl' (Box height less) is gone: pick the right face / edge or type a sum
+VALUE_KEYS = OPENING_KEYS + MARK_KEYS + MINUS_KEYS + ('bl', 'w', 'd', 'h', 't', 'bt', 'gd', 'gh', 'vt', 'vd', 'vdrop', 'pw', 'pd', 'hl', 'hh', 'pz',
+              'uw', 'uh', 'ur', 'ue', 'ft', 'fs', 'ftop', 'fb', 'hd', 'step', 'rev', 'eh', 'pt', 'cgap', 'jg') + FACE_KEYS
 
 # Units toggle (dialog only): plain sizes are shown in mm or inches. Formulas stay as they are. Fusion reads both, so
 # the parameters simply get what the dialog shows (e.g. "17.7165 in").
@@ -180,16 +207,19 @@ PLAIN = re.compile(r'^\s*[-+]?(\d+\.?\d*|\.\d+)\s*(mm|cm|m|in|inch|ft|")?\s*$')
 
 
 BARE = re.compile(r'^\s*([-+]?(?:\d+\.?\d*|\.\d+))\s*$')
+SUM = re.compile(r'^[\d\s.+\-*/()]*\d[\d\s.+\-*/()]*$')     # plain numbers and + - * / ( ) only
 
 
 def dexpr(inputs, k):
     """The text of size input k with its unit made explicit. The size inputs take the dialog's units (to_units
     sets their unitType), so Fusion itself turns a typed "16" into "16 in" (Units = inch) or "16 mm"; a number
     without a unit that still comes through follows the Units dropdown too."""
-    e = inputs.itemById(k).expression
+    e = _gi(inputs, k).expression
     m = BARE.match(e)
     if m:
         return m.group(1) + (' in' if inch(inputs) else ' mm')
+    if SUM.match(e):              # sums without units ("17 - 1/4", "468 - 2 * 6.35"): in the dialog's units
+        return '(%s) * 1 %s' % (e.strip(), 'in' if inch(inputs) else 'mm')
     return e
 
 
@@ -214,7 +244,7 @@ def to_units(inputs, ids, memo):
     um = nm.design().unitsManager
     inches = inch(inputs)
     for k in ids:
-        inp = inputs.itemById(k)
+        inp = _gi(inputs, k)
         if not inp:
             continue
         try:
@@ -240,7 +270,11 @@ def to_units(inputs, ids, memo):
 COMMENTS = {
     'ow': 'cabinet opening width', 'oh': 'cabinet opening height',
     'od': 'cabinet opening depth (reference only: the box depth = the slide length)',
-    'sg': 'slide gap per side (box width = opening - 2 x this)', 'sl': 'slide length (= box depth)',
+    'sg': 'slide gap per side (box width = opening or face - 2 x this)',
+    'mw': 'face / space width, typed or picked in the model (box width = this - 2 x the slide gap)',
+    'mh': 'face / space height, typed or picked in the model (box height = this - the height less)',
+    'sl': 'slide length (= box depth unless the box has its own length)',
+    'bl': 'box length (the sides), its own, not the slide length',
     'sh': 'slide height (Lee Valley 61080: 1 13/16 in)',
     'sline': 'top of the drawer slide, up from the bottom of the box sides',
     'sback': 'slide line mark: starts this far back from the box front (and ends as far from the back)',
@@ -250,9 +284,13 @@ COMMENTS = {
     'w': 'outside width (left to right)', 'd': 'outside depth (front to back)', 'h': 'outside height (sides)',
     't': 'board thickness (sides, front, back)', 'bt': 'bottom thickness', 'tt': 'top thickness',
     'gd': 'groove depth into the sides', 'gh': 'groove: bottom edge of the sides to the bottom panel',
-    'gg': 'groove clearance per side (above and below the panel)', 'ge': 'room at the panel edges (groove / dado ends)',
+    'jg': 'glue gap per side (fingers, tabs, grooves, dados; 0.2 mm = 0.4 mm total play)',
+    'bit': 'router bit diameter (dogbones / T-bones, groove and dado widths)',
+    'gg': 'groove clearance per side (above and below the panel)', 'gw': 'groove width (bottom + clearance, at least the bit)', 'ge': 'room at the panel edges (groove / dado ends)',
+    'gc': 'bottom panel corner chamfer (clears the round groove ends the bit leaves)',
     'vt': 'divider thickness', 'vd': 'dado depth for the dividers',
-    'vw': 'dado and half-lap notch width (divider + clearance, at least the bit)', 'vdrop': 'dividers lower than the top by',
+    'vw': 'dado and half-lap notch width (divider + clearance, at least the bit)',
+    'vc': 'divider ends step back this much inside the dados (clears the round dado ends the bit leaves)', 'vdrop': 'dividers lower than the top by',
     'pw': 'finger pull width', 'pd': 'finger pull depth (at most half the width)',
     'hl': 'hand hole length', 'hh': 'hand hole height', 'pz': 'hand hole centre below the top edge',
     'uw': 'notch pull width', 'uh': 'notch pull depth below the top edge', 'ur': 'notch pull radius at its bottom corners',
@@ -261,7 +299,10 @@ COMMENTS = {
     'fb': 'false front overhang at the bottom', 'hd': 'screw hole diameter (box front)',
     'step': 'each drawer this much higher than the one above it', 'rev': 'gap between the faces / false fronts (1/8 in)',
     'hx': 'screw holes in from the sides', 'hz': 'screw holes in from the top and bottom',
-    'es': 'face past the box sides, left and right', 'etop': 'face above the top of the box sides',
+    'es': 'face past the box sides, left and right', 'er': 'face past the right box side (side by side in a bank)',
+    'ffr': 'false front past the right box side (side by side in a bank)',
+    'pt': 'partition between two drawers side by side (their slides mount on it)',
+    'cgap': 'grid: space between two drawers side by side and between the rows', 'etop': 'face above the top of the box sides',
     'eb': 'face below the bottom of the box sides', 'et': 'drawer face thickness (the box front)', 'fd': 'depth of the blind slots in the face (tabs of the sides / bottom)',
     'em': 'inset face: gap to the opening, all round', 'eov': 'partial overlay: face laps the opening edge by this',
     'ect': 'full overlay: cabinet board thickness (the face covers it)', 'efo': 'full overlay: face this much short of the cabinet outside',
@@ -277,6 +318,84 @@ note = ''           # one-line message from the preset buttons, shown under the 
 applying = False    # True while a preset fills the dialog (skip the Changed side effects)
 
 
+def div_counts(o):
+    """(front-to-back, left-to-right) dividers that get built: none while the Dividers box is unticked (the counts
+    are kept for when it is ticked again)."""
+    return (int(o['div_fb']), int(o['div_lr'])) if o.get('divs', True) else (0, 0)
+
+
+def bit_mm(o):
+    """The drawer's bit in mm (the document's nmj_bit when it follows that; 6.35 when the design has none yet)."""
+    e = (o.get('bit') or 'nmj_bit').strip()
+    try:
+        return nm.design().unitsManager.evaluateExpression(e, 'mm') * 10
+    except Exception:
+        if e == 'nmj_bit':
+            return 6.35
+        raise
+
+
+def bit_comment(o):
+    """Parameter comment for <name>_bit: which bit, by number and description when it was picked from the library."""
+    if o.get('bitname'):
+        return 'router bit %s%s (dogbones, groove, dados)' % (o['bitname'], measured_note(o))
+    if (o.get('bit') or 'nmj_bit').strip() == 'nmj_bit':
+        return 'router bit: follows the document bit nmj_bit (dogbones, groove, dados)'
+    return 'router bit %s, no tool picked (dogbones, groove, dados)' % o['bit']
+
+
+def bit_nom_mm(o):
+    """The library size of the picked tool in mm, or None."""
+    try:
+        return nm.design().unitsManager.evaluateExpression(o['bitnom'], 'mm') * 10 if o.get('bitnom') else None
+    except Exception:
+        return None
+
+
+def measured_note(o, short=False):
+    """', measured 6.30 mm (library 6.35 mm)' when the diameter typed differs from the library's."""
+    n = bit_nom_mm(o)
+    try:
+        d = bit_mm(o)
+    except Exception:
+        return ''
+    if n is None or abs(d - n) < 0.005:
+        return ''
+    return ', measured (library %.2f mm)' % n if short else ', measured %.2f mm (library %.2f mm)' % (d, n)
+
+
+def bit_line(o):
+    """The result / log line that says which bit the drawer is drawn for."""
+    d = bit_mm(o)
+    if o.get('bitname'):
+        return 'Router bit %s (%.2f mm%s): dogbones, groove and dados are drawn for it' % (
+            o['bitname'], d, measured_note(o, short=True))
+    if (o.get('bit') or 'nmj_bit').strip() == 'nmj_bit':
+        return 'Router bit: the document bit nmj_bit (%.2f mm); no tool picked, check it is the bit in the collet' % d
+    return 'Router bit %.2f mm (typed, no tool picked): check it is the bit in the collet' % d
+
+
+def bit_problems(o):
+    try:
+        d = bit_mm(o)
+    except Exception:
+        return ['Router bit: type a size, e.g. 1/4 in or 6.35 mm.']
+    if not 1 <= d <= 25.4:
+        return ['Router bit must be 1 to 25.4 mm (1 in): check the size.']
+    n = bit_nom_mm(o)
+    if o.get('bitname') and n is not None and abs(d - n) > 0.5:
+        t = o['bitname'].split(':')[0]
+        return ['Router bit: Bit diameter %.2f mm does not fit %s, which is %.2f mm in your tool library. Type what '
+                'your caliper reads on %s (it can differ up to 0.5 mm from %.2f), or pick the bit you really use in '
+                'Router bit.' % (d, t, n, t, n)]
+    return []
+
+
+def needs_jg(o):
+    """The glue gap is used: NM finger / tab joints, a grooved bottom or dividers in dados."""
+    return int(o['joints']) == 0 or int(o['bottom']) == 1 or any(div_counts(o))
+
+
 def upgrade(raw):
     """Saved dialog values (last used or a preset) -> a full set, older files included."""
     d = dict(DEFAULTS)
@@ -284,6 +403,8 @@ def upgrade(raw):
     if 'div' in raw and 'div_fb' not in raw:          # before 2026-11-21: one direction + a count
         n = raw.get('div_n', 1)
         raw['div_fb'], raw['div_lr'] = {1: (n, 0), 2: (0, n)}.get(raw['div'], (0, 0))
+    if 'divs' not in raw:                             # before the Dividers checkbox (1 Dec 2026): on when counted
+        raw['divs'] = bool(raw.get('div_fb') or raw.get('div_lr'))
     if 'front' not in raw:                            # before 0.9.0: a false front or not
         raw['front'] = 1 if raw.get('ff') else 0
     d.update({k: v for k, v in raw.items() if k in DEFAULTS})
@@ -463,11 +584,11 @@ class Maker:
     def side_circle(self, sk, y, z, dia):
         self.circle(sk, '-(%s)' % self.x(z), self.x(y), self.x(dia))
 
-    def notch_pull(self, top, edge_rounds, sk):
+    def notch_pull(self, top, edge_rounds, sk, cx='{w} / 2'):
         """U-notch pull down from the top edge (z = top) of the front, centred, {uw} wide, {uh} deep, bottom corners
         {ur}, and (edge_rounds) {ue} rounds where it meets the top edge. Each piece is its own sketch (as in notch()), so
         a resize never splits a region and leaves part of the cut behind. Returns what extrude() takes."""
-        x0, x1 = '{w} / 2 - {uw} / 2', '{w} / 2 + {uw} / 2'
+        x0, x1 = '%s - {uw} / 2' % cx, '%s + {uw} / 2' % cx
         zb, above = '%s - {uh}' % top, '%s + 1 mm' % top
         self.front_rect(sk, x0, '%s + {ur}' % zb, x1, above)                   # full width, above the round corners
         out = [sk]
@@ -503,18 +624,351 @@ class Maker:
         sks = [sk]
         if relief == 0:
             return sks
-        r = 'nmj_bit / 2'
-        k1, k2 = {3: ('', r), 4: (r, '')}.get(relief, ('nmj_bit / 2 / sqrt(2)',) * 2)
+        r = '{bit} / 2'
+        k1, k2 = {3: ('', r), 4: (r, '')}.get(relief, ('{bit} / 2 / sqrt(2)',) * 2)
         up = self.ev(self.x(z_open)) > self.ev(self.x(z_floor))
         for a, sgn, tag in ((a0, '+', 'a'), (a1, '-', 'b')):     # into the notch along the floor
             ca = '%s %s %s' % (a, sgn, k1) if k1 else a
             cz = '%s %s %s' % (z_floor, '+' if up else '-', k2) if k2 else z_floor
             sks.append(new('%s relief %s' % (name, tag)))
-            circ(sks[-1], ca, cz, 'nmj_bit')
+            circ(sks[-1], ca, cz, '{bit}')
         return sks
 
     def body(self, name):
         return self.comp.bRepBodies.itemByName(name)
+
+    def corner_chamfer(self, body, axis, expr, name, keep=None):
+        """45-degree chamfer of {expr} on the body's straight edges along axis (0 x, 1 y, 2 z): the corners of a
+        panel that sits in grooves. The bit leaves a round end (its radius) where a groove stops inside a board, and a
+        square panel corner would hit it, the same reason finger joints get dogbones. keep(edge) False skips an edge."""
+        edges = adsk.core.ObjectCollection.create()
+        for e in body.edges:
+            a, b = e.startVertex.geometry, e.endVertex.geometry
+            d = [abs(b.x - a.x), abs(b.y - a.y), abs(b.z - a.z)]
+            if d[axis] > 1e-6 and sum(d) - d[axis] < 1e-6 and (keep is None or keep(e)):
+                edges.add(e)
+        cf = self.comp.features.chamferFeatures
+        ci = cf.createInput2()
+        ci.chamferEdgeSets.addEqualDistanceChamferEdgeSet(edges, VI(self.x(expr)), False)
+        f = cf.add(ci)
+        f.name = name
+        return f
+
+
+def bank_cols(o):
+    """Drawers across each row, top row first (len = rows). The typed list may be shorter: the rest are 1."""
+    n = int(o['nd'])
+    got = [int(x) for x in re.findall(r'\d+', str(o.get('cols') or ''))][:n]
+    return got + [1] * (n - len(got))
+
+
+def cols_problem(o):
+    """What is wrong with the typed drawers-per-row list, in words (None = fine)."""
+    txt = str(o.get('cols') or '').strip()
+    if re.sub(r'[\d\s,;]', '', txt):
+        return 'Across: type whole numbers, top row first, e.g. 2, 1.'
+    got = [int(x) for x in re.findall(r'\d+', txt)]
+    if len(got) > int(o['nd']):
+        return 'Across has %d numbers for %d row(s): add rows or drop numbers.' % (len(got), int(o['nd']))
+    if any(x < 1 or x > 6 for x in got):
+        return 'Across: 1 to 6 drawers per row.'
+    return None
+
+
+def is_bank(o):
+    """A bank: opening mode with more than one drawer (stacked rows and / or drawers side by side), or Multiple."""
+    if is_grid(o):
+        return True
+    return o['size'] == 1 and (int(o['nd']) > 1 or max(bank_cols(o)) > 1)
+
+
+# ---- Multiple: a grid of drawers, each its own size ("Box outside sizes" / "Box outside minus slides") ----
+GRID_MAX = (6, 4)          # rows, columns
+GID = re.compile(r'^g\d+_(on|w|h|n)(\d+)_(\d+)$')   # a cell input of the grid table: generation, row, column
+GRID_NAME = 'Drawers'      # Multiple: the group's name (parameter prefix drawers_, the edit item)
+_RN = {1: [''], 2: ['Top', 'Bottom'], 3: ['Top', 'Middle', 'Bottom']}
+_CN = {1: [''], 2: ['Left', 'Right'], 3: ['Left', 'Middle', 'Right'], 4: ['Left', 'Left middle', 'Right middle', 'Right']}
+
+
+def auto_name(r, c, nr, nc):
+    """The name a drawer gets from its place: Top Left, Bottom, Right, ... ('Drawer' when it is the only one)."""
+    a = _RN[nr][r - 1] if nr in _RN else 'Row %d' % r
+    b = _CN[nc][c - 1] if nc in _CN else 'Col %d' % c
+    if a == b == 'Middle':
+        return 'Middle'
+    return ' '.join(x for x in (a, b) if x) or 'Drawer'
+
+
+def cell_name(cells, r, c):
+    x = cells[r - 1][c - 1]
+    return (len(x) > 3 and x[3].strip()) or auto_name(r, c, len(cells), len(cells[0]))
+
+
+def is_grid(o):
+    """Multiple ticked, not in cabinet-opening mode (that one keeps its rows / columns bank)."""
+    return bool(o.get('multi')) and o['size'] != 1
+
+
+def grid_cells(o):
+    """The grid as rows (top first) of cells (left first) [ticked, width, height, name ('' = from its place)],
+    filled out to Rows x Columns: a new cell copies the size of the one above it, else the one to its left, else the
+    single drawer's size."""
+    nr = max(1, min(GRID_MAX[0], int(o.get('grows', 1))))
+    nc = max(1, min(GRID_MAX[1], int(o.get('gcols', 1))))
+    w0, h0 = (o['mw'], o['mh']) if o['size'] == MINUS else (o['w'], o['h'])
+    old = o.get('grid') or []
+    out = []
+    for r in range(nr):
+        row = []
+        for c in range(nc):
+            try:
+                cell = list(old[r][c])
+            except (IndexError, TypeError):
+                cell = []
+            if len(cell) < 3:
+                src = out[r - 1][c] if r else (row[c - 1] if c else None)
+                cell = [True, src[1], src[2]] if src else [True, w0, h0]
+            row.append([bool(cell[0]), str(cell[1]), str(cell[2]), str(cell[3]) if len(cell) > 3 else ''])
+        out.append(row)
+    return out
+
+
+def grid_pads(o):
+    """Box sizes mode: how far a drawer reaches past its box at the sides (each), the top and the bottom ({key}
+    expressions), so a cell takes the box plus these. (Minus slides: the cell is the face / space itself.)"""
+    if o['ff']:
+        return '{fs}', '{ftop}', '{fb}'
+    if has_face(o):
+        return ('{es}', '0 mm', '0 mm') if o['esame'] else ('{es}', '{etop}', '{eb}')
+    return '0 mm', '0 mm', '0 mm'
+
+
+def grid_mm(o):
+    """The grid in mm: rows of (ticked, box w, box h, cell w, cell h), the row heights (tallest cell, empty ones
+    too: they keep their space), and the overall width / height."""
+    um = nm.design().unitsManager
+    v = lambda e: um.evaluateExpression(e, 'mm') * 10
+    minus = o['size'] == MINUS
+    if minus:
+        sg, mhl = v(o['sg']), (v(o['eb']) if has_face(o) else 0)     # a drawer face: the box is eb less high
+    else:
+        px, pt, pb = (v(re.sub(r'\{(\w+)\}', lambda m: '(%s)' % o[m.group(1)], e)) for e in grid_pads(o))
+    gap = v(o['cgap'])
+    rows, rh = [], []
+    for line in grid_cells(o):
+        row = []
+        for on, W, H, _n in line:
+            W, H = v(W), v(H)
+            row.append((on, W - 2 * sg, H - mhl, W, H) if minus else (on, W, H, W + 2 * px, H + pt + pb))
+        rows.append(row)
+        rh.append(max(x[4] for x in row))
+    width = max(sum(x[3] for x in row) + gap * (len(row) - 1) for row in rows)
+    return rows, rh, width, sum(rh) + gap * (len(rows) - 1)
+
+
+def grid_drawer(o, r, c, cells):
+    """Dialog values for the drawer in row r (1 = top), column c (1 = left): the grid's values with its own size."""
+    on, W, H = cells[r - 1][c - 1][:3]
+    s = dict(o, multi=False, nd=1, cols='1', grid=[], name=cell_name(cells, r, c))
+    if o['size'] == MINUS:
+        s['mw'], s['mh'] = W, H
+        s['w'] = '(%s) - 2 * (%s)' % (W, o['sg'])                                  # this drawer's box (as build():
+        s['h'] = '(%s) - (%s)' % (H, o['eb']) if has_face(o) else H                # {mw} - 2 {sg}, {mh} - {eb}),
+    else:                                                                           # not the hidden single one
+        s['w'], s['h'] = W, H
+    return s
+
+
+def check_grid(o):
+    out = []
+    try:
+        rows = grid_mm(o)[0]
+        gap = nm.design().unitsManager.evaluateExpression(o['cgap'], 'mm') * 10
+    except Exception:
+        return ['Multiple: a width or height is not a size (use e.g. 450 mm, 17 3/4" or 17" - 6 mm).']
+    if gap < 0:
+        out.append('Gap between must be 0 or more.')
+    if not any(x[0] for row in rows for x in row):
+        out.append('Multiple: tick at least one drawer.')
+    for r, row in enumerate(rows, 1):
+        for c, x in enumerate(row, 1):
+            if x[0] and (x[3] <= 0 or x[4] <= 0):
+                out.append('Drawer %d.%d: width and height must be more than 0.' % (r, c))
+    cells = grid_cells(o)
+    names = [cell_name(cells, r, c).lower() for r in range(1, len(cells) + 1) for c in range(1, len(cells[0]) + 1)
+             if cells[r - 1][c - 1][0]]
+    twice = sorted({n for n in names if names.count(n) > 1})
+    if twice:
+        out.append('Two drawers have the same name (%s): give each its own.' % ', '.join(twice))
+    if out:
+        return out
+    seen, total = {}, 0
+    for r, line in enumerate(cells, 1):
+        for c, x in enumerate(line, 1):
+            if not x[0]:
+                continue
+            total += 1
+            for msg in check(grid_drawer(o, r, c, cells)):
+                seen.setdefault(msg, []).append(cell_name(cells, r, c))
+    for msg, nums in seen.items():
+        out.append('%s: %s' % (', '.join(nums), msg)
+                   if len(nums) < total else msg)
+    return out
+
+
+def _fmax(xs):
+    """Fusion's max() takes two values: nest it for more."""
+    return xs[0] if len(xs) == 1 else 'max(%s; %s)' % (xs[0], _fmax(xs[1:]))
+
+
+def build_grid(o):
+    """Multiple: one drawer per ticked cell, columns side by side, rows below each other, every cell its own width and
+    height (parameters <prefix>w<row>_<column> / <prefix>h...). A row is as high as its tallest cell, the drawers in
+    it line up at the top, <prefix>cgap between them. Unticked cells keep their space. Returns (occurrences, lines)."""
+    o = dict(o, sl=catalog_length(o, o['sl'])) if slide_mode(o) else dict(o)   # 19.685 in -> 500 mm exactly
+    des = nm.design()
+    nm.ensure_globals(des)
+    um = des.unitsManager
+    up = des.userParameters
+    B = unique_prefix(des, o['name'])
+    cells = grid_cells(o)
+    nr, nc = len(cells), len(cells[0])
+    minus = o['size'] == MINUS
+    slides = has_slides(o)
+    face = has_face(o)
+    same_t = abs(um.evaluateExpression(o['bt'], 'mm') - um.evaluateExpression(o['t'], 'mm')) < 1e-6
+    same_et = face and abs(um.evaluateExpression(o['et'], 'mm') - um.evaluateExpression(o['t'], 'mm')) < 1e-6
+    if minus:
+        keys = ['sg', 'sl'] + (['bl'] if o.get('obl') else [])
+    else:
+        keys = ['d']
+    keys += ['t', 'bt']
+    keys += ['sh'] if slides else []
+    keys += ['sline'] if slides and o['spos'] == 1 else []
+    keys += ['sback'] if slides and o['marks'] else []
+    keys += ['gd', 'gh'] if o['bottom'] == 1 else []
+    keys += ['vt', 'vd', 'vdrop'] if any(div_counts(o)) else []
+    keys += ['jg'] if needs_jg(o) else []
+    keys.append('bit')
+    keys += {1: ['pw', 'pd'], 2: ['hl', 'hh', 'pz'], 3: ['uw', 'uh', 'ur', 'ue']}.get(o['pull'], [])
+    keys += (['ft', 'fs', 'ftop', 'fb'] + (['hd'] if o['holes'] else [])) if o['ff'] else []
+    if face:
+        keys += ['et'] + (['eb'] if minus else ['es'] + ([] if o['esame'] else ['etop', 'eb']))
+    keys.append('cgap')
+    for k in keys:
+        e = ('%st' % B) if (k == 'bt' and same_t) or (k == 'et' and same_et) else o[k]
+        up.add(B + k, VI(e), 'mm', '%s (grid): %s' % (o['name'], bit_comment(o) if k == 'bit' else COMMENTS.get(k, k)))
+    tag = lambda r, c: '%d_%d' % (r, c)
+    what = 'face / space' if minus else 'box'
+    for r, line in enumerate(cells, 1):
+        for c, (on, W, H, _n) in enumerate(line, 1):
+            for k, e, txt in (('w', W, 'width'), ('h', H, 'height')):
+                up.add('%s%s%s' % (B, k, tag(r, c)), VI(e), 'mm', '%s (grid): %s (row %d, column %d): %s %s%s'
+                       % (o['name'], cell_name(cells, r, c), r, c, what, txt, '' if on else ' (left empty)'))
+    pads = None if minus else [re.sub(r'\{(\w+)\}', lambda m: B + m.group(1), e) for e in grid_pads(o)]
+
+    def cw(r, c):                       # the cell's width: the face / space, or the box plus what reaches past it
+        e = '%sw%s' % (B, tag(r, c))
+        return e if minus or pads[0] == '0 mm' else '(%s + 2 * %s)' % (e, pads[0])
+
+    def ch(r, c):
+        e = '%sh%s' % (B, tag(r, c))
+        extra = [] if minus else [p for p in pads[1:] if p != '0 mm']
+        return '(%s)' % ' + '.join([e] + extra) if extra else e
+    for r in range(1, nr + 1):
+        up.add('%srh%d' % (B, r), VI(_fmax([ch(r, c) for c in range(1, nc + 1)])), 'mm',
+               '%s (grid): row %d height (its tallest cell)' % (o['name'], r))
+    padx = '%ssg' % B if minus else pads[0]                   # cell left edge -> the box side
+    padz = ('%seb' % B if face else '0 mm') if minus else pads[2]   # cell bottom -> the box bottom
+    if minus:
+        depth = ('%sbl' % B if o.get('obl') else '%ssl' % B) + (' + %set' % B if face else '')
+    else:
+        depth = '%sd' % B
+    if o['flat']:
+        up.add(B + 'fx', VI('max(%s; %s) + 100 mm' % (_fmax([cw(r, c) for r in range(1, nr + 1)
+                                                            for c in range(1, nc + 1)]), depth)), 'mm',
+               '%s (grid): lay flat, room per drawer' % o['name'])
+    occs, k_all = [], 0
+    for r, line in enumerate(cells, 1):
+        for c, (on, W, H, _n) in enumerate(line, 1):
+            if not on:
+                continue
+            s = grid_drawer(o, r, c, cells)
+            for k in keys:
+                s[k] = B + k
+            size = '%sw%s' % (B, tag(r, c)), '%sh%s' % (B, tag(r, c))
+            if minus:
+                s['mw'], s['mh'] = size
+            else:
+                s['w'], s['h'] = size
+            s['_pre'] = '%sd%s_' % (B, tag(r, c))
+            xs = [cw(r, j) for j in range(1, c)] + (['%d * %scgap' % (c - 1, B)] if c > 1 else [])
+            xs += [padx] if padx != '0 mm' else []
+            zs = ['%srh%d' % (B, j) for j in range(r + 1, nr + 1)] + (['%d * %scgap' % (nr - r, B)] if r < nr else [])
+            zs += ['(%srh%d - %s)' % (B, r, ch(r, c))] if nc > 1 else []    # line up at the top of the row
+            zs += [padz] if padz != '0 mm' else []
+            s['_x'] = ' + '.join(xs) or None
+            s['_z'] = ' + '.join(zs) or None
+            s['_y'] = None
+            s['_place'] = 'grid'
+            s['_flat_dx'] = '%d * %sfx' % (k_all, B) if k_all and o['flat'] else None
+            k_all += 1
+            occ, sub = build(s)
+            occs.append(occ)
+    rows, rh, Wt, Ht = grid_mm(o)
+    mm = lambda e: um.evaluateExpression(e, 'mm') * 10
+    lines = ['%s: %d drawer(s), grid of %d row(s) x %d column(s), parameters %s* (each drawer: %sd1_1_* ...)'
+             % (o['name'], k_all, nr, nc, B, B),
+             'Overall %g x %g mm (%.4g x %.4g in), %g mm between them. The sizes are %sw<row>_<column> and '
+             '%sh<row>_<column> in Change Parameters' % (round(Wt, 2), round(Ht, 2), Wt / 25.4, Ht / 25.4,
+                                                         round(mm(o['cgap']), 2), B, B)]
+    for r, row in enumerate(rows, 1):
+        lines.append('Row %d (%g high): %s' % (r, round(rh[r - 1], 2), ', '.join(
+            ('%s box %g x %g' % (cell_name(cells, r, c), round(x[1], 2), round(x[2], 2))) if x[0]
+            else '%s left empty' % cell_name(cells, r, c) for c, x in enumerate(row, 1))))
+    if minus:
+        lines.append('Box = the cell minus 2 x %g mm slide gap wide, %s, %g mm long'
+                     % (mm(o['sg']), ('%g mm less high (the face below the box)' % mm(o['eb'])) if face else 'as high',
+                        mm(o['bl'] if o.get('obl') else o['sl'])))
+    if face:
+        lines.append('Faces %s thick%s' % (o['et'], ' = the cell sizes' if minus else ''))
+    if o['flat']:
+        lines.append('Flat copies for CAM made (one component per drawer)')
+    nm.log('grid ' + ' | '.join(lines))
+    return occs, lines
+
+
+def grid_back(o, now):
+    """Edit: the cell sizes as they are now in the parameters (Change Parameters may have changed them).
+    now(name) = a parameter's expression or None."""
+    if not is_grid(dict(DEFAULTS, **o)):
+        return o
+    cells = grid_cells(dict(DEFAULTS, **o))
+    for r, line in enumerate(cells, 1):
+        for c, cell in enumerate(line, 1):
+            for i, k in ((1, 'w'), (2, 'h')):
+                e = now('%s%d_%d' % (k, r, c))
+                if e is not None:
+                    cell[i] = e
+    return dict(o, grid=cells)
+
+
+def col_width(o, c):
+    """Opening width (mm) of one drawer in a row of c side by side: the partitions between them come off."""
+    um = nm.design().unitsManager
+    ow = um.evaluateExpression(o['ow'], 'mm') * 10
+    pt = um.evaluateExpression(o['pt'], 'mm') * 10 if c > 1 else 0
+    return (ow - (c - 1) * pt) / c
+
+
+def pull_cx(o):
+    """Middle of the drawer front across (where the pull goes): the box middle, or the face's middle when a bank drawer
+    side by side has its face reaching a different amount past the left and the right."""
+    if o.get('ffr') and o['ff']:
+        return '({w} + {ffr} - {fs}) / 2'
+    if o.get('er') and has_face(o):
+        return '({w} + {er} - {es}) / 2'
+    return '{w} / 2'
 
 
 def bank_slots(o):
@@ -527,63 +981,100 @@ def bank_slots(o):
     return [base + i * step for i in range(n)]
 
 
-def bank_drawer(o, i, n, ref=None, slots=None):
-    """Dialog values for drawer i (1 = top) of a bank of n: its share of the opening, and false fronts that cover
-    the opening with the reveal between them. ref = bank parameter prefix (expressions), else numbers (mm)."""
+def bank_drawer(o, i, n, ref=None, slots=None, c=1, nc=1):
+    """Dialog values for drawer c (1 = left) of nc in row i (1 = top) of n rows: its share of the opening, and faces
+    / false fronts that cover the opening with the reveal between them. Between two drawers side by side the faces
+    meet on the middle of the partition (inset: the inset gap to it). ref = bank parameter prefix (expressions),
+    else numbers (mm)."""
     um = nm.design().unitsManager
-    s = dict(o, nd=1, name='%s %d' % (o['name'], i))
+    s = dict(o, nd=1, cols='1', name=('%s %d' % (o['name'], i)) if nc == 1 else '%s %d.%d' % (o['name'], i, c))
     if ref:
         e = lambda k: ref + k
         s['oh'] = ref + 's%d' % i
+        if nc > 1:
+            s['ow'] = ref + 'w%d' % i
     else:
         e = lambda k: '(%s)' % o[k]
         s['oh'] = '%g mm' % slots[i - 1]
+        if nc > 1:
+            s['ow'] = '%g mm' % col_width(o, nc)
+    inner = '-%s' % e('em') if int(o.get('epos', 0)) == 0 else '%s / 2 - %s / 2' % (e('pt'), e('rev'))
     if has_face(o):                # faces cover the opening as set by Position, Reveal between them
         p = e('ep') if ref else '(%s)' % re.sub(r'\{(\w+)\}', lambda m: '(%s)' % o[m.group(1)], face_past(o))
         s['_face_given'] = True       # a cabinet may give its own reach past the side / top / bottom edge
         ps, pt, pb = ['(%s)' % o[k] if o.get(k) else p for k in ('_eps', '_ept', '_epb')]
-        s['es'] = '%s + %s' % (e('sg'), ps)
+        s['es'] = '%s + %s' % (e('sg'), ps if c == 1 else inner)
+        if nc > 1:                     # left and right differ: er = past the right box side
+            s['er'] = '%s + %s' % (e('sg'), ps if c == nc else inner)
         s['etop'] = '%s + %s' % (e('ot'), pt) if i == 1 else '%s - %s / 2' % (e('ot'), e('rev'))
         s['eb'] = '%s + %s' % (e('ob'), pb) if i == n else '%s - %s / 2' % (e('ob'), e('rev'))
         if flush_inset(o) and not o.get('_eps'):   # no slides: each box rides on its runner, face flush with it
             s['es'], s['eb'] = '0 mm', '0 mm'
+            if nc > 1:
+                s['er'] = '0 mm'
     if o['ff']:
-        s['fs'] = '%s + %s' % (e('sg'), e('fs'))
+        mid = '%s / 2 - %s / 2' % (e('pt'), e('rev'))
+        s['fs'] = '%s + %s' % (e('sg'), e('fs') if c == 1 else mid)
+        if nc > 1:
+            s['ffr'] = '%s + %s' % (e('sg'), e('fs') if c == nc else mid)
         s['ftop'] = '%s + %s' % (e('ot'), e('ftop')) if i == 1 else '%s - %s / 2' % (e('ot'), e('rev'))
         s['fb'] = '%s + %s' % (e('ob'), e('fb')) if i == n else '%s - %s / 2' % (e('ob'), e('rev'))
     return s
 
 
+def box_len(o):
+    """Box length (the sides) as a {key}: the slide length, or the box's own length when ticked."""
+    return '{bl}' if o.get('obl') else '{sl}'
+
+
 def check(o):
     """Problems with the dialog values, in words (empty = fine)."""
-    if o['size'] == 1 and int(o['nd']) > 1:
-        return check_bank(o)
+    if is_bank(o):
+        return bit_problems(o) + check_bank(o)
     um = nm.design().unitsManager
     v = {k: um.evaluateExpression(o[k], 'mm') * 10 for k in VALUE_KEYS}      # Fusion gives cm
-    out = []
-    if o['size'] == 1:
-        sp = SLIDES[o['slide']]
-        for k, label in (('ow', 'Opening width'), ('oh', 'Opening height'), ('od', 'Opening depth'), ('sl', 'Slide length')):
+    out = bit_problems(o)
+    if needs_jg(o) and not 0 <= v['jg'] <= 1:
+        out.append('Glue gap per side must be 0 to 1 mm (0.2 mm = 0.4 mm total play).')
+    if o['size'] == MINUS:
+        for k, label in (('mw', 'Width'), ('mh', 'Height'), ('sl', 'Slide length')):
             if v[k] <= 0:
                 out.append('%s must be more than 0.' % label)
-        if v['sl'] > v['od'] + SNAP:
+        if has_face(o) and v['eb'] < 0:
+            out.append('Face below the box must be 0 or more.')
+    if slide_mode(o):
+        sp = SLIDES[o['slide']]
+        opening = o['size'] == 1
+        for k, label in (('ow', 'Opening width'), ('oh', 'Opening height'), ('od', 'Opening depth'), ('sl', 'Slide length')):
+            if opening and v[k] <= 0:
+                out.append('%s must be more than 0.' % label)
+        L = v['bl'] if o.get('obl') else v['sl']
+        if o.get('obl') and v['bl'] < v['sl'] - SNAP and not sp.get('none'):
+            out.append('The box (%g mm) is shorter than the slides (%g mm): a longer box or shorter slides.'
+                       % (v['bl'], v['sl']))
+        if not opening:
+            pass
+        elif v['sl'] > v['od'] + SNAP:
             out.append('The slides (%g mm) are longer than the opening is deep (%g mm).' % (v['sl'], v['od']))
-        elif has_face(o) and int(o['epos']) == 0 and v['sl'] + v['et'] > v['od'] + SNAP:
-            out.append('An inset face needs slide + face (%g mm) to fit the opening depth (%g mm): use a shorter '
-                       'slide or an overlay face.' % (v['sl'] + v['et'], v['od']))
-        if v['ot'] < 0 or v['ob'] < 0:
+        elif L > v['od'] + SNAP:
+            out.append('The box (%g mm) is longer than the opening is deep (%g mm).' % (L, v['od']))
+        elif has_face(o) and int(o['epos']) == 0 and L + v['et'] > v['od'] + SNAP:
+            out.append('An inset face needs box + face (%g mm) to fit the opening depth (%g mm): a shorter '
+                       'box or an overlay face.' % (L + v['et'], v['od']))
+        if opening and (v['ot'] < 0 or v['ob'] < 0):
             out.append('Gaps above and below must be 0 or more.')
         if 'range' in sp:
             lo, hi = sp['range']
             if not (lo - SNAP <= v['sg'] <= hi + SNAP):
                 out.append('These slides need %g to %g mm per side (never less).' % (lo, hi))
-            if not any(abs(v['sl'] - L) < SNAP for L in sp['lengths']):   # inch text: 19.685 in = 499.999 mm
-                out.append('These slides come in %s.' % sp['sold'])
-            if v['ob'] < sp['min_below'] - SNAP:
+            if not any(abs(v['sl'] - x) < SNAP for x in sp['lengths']):   # inch text: 19.685 in = 499.999 mm
+                out.append('These slides come in %s.%s' % (sp['sold'], ' Pick one up to the box length.' if o.get('obl') else
+                                                           ' For a box of another length tick "Own box length".'))
+            if opening and v['ob'] < sp['min_below'] - SNAP:
                 out.append('Leave at least %g mm under the drawer for these slides.' % sp['min_below'])
         elif v['sg'] < 0:
             out.append('The slide gap must be 0 or more.')
-        hh = v['oh'] - v['ot'] - v['ob']
+        hh = v['oh'] - v['ot'] - v['ob'] if opening else v['mh'] - (v['eb'] if has_face(o) else 0)
         if sp.get('none'):
             if hh < 20:
                 out.append('Box would be less than 20 mm high.')
@@ -604,15 +1095,17 @@ def check(o):
     if v['w'] <= 2 * v['t'] + 10 or v['d'] <= 2 * v['t'] + 10:
         out.append('Width and depth must be well over 2 x the board thickness.')
     if o['bottom'] == 1:
-        if not (1.5 <= v['gd'] < v['t'] - 1):
-            out.append('Groove depth must be between 1.5 mm and the board thickness minus 1 mm.')
+        if not (v['t'] / 3 - 0.05 <= v['gd'] <= v['t'] / 2 + 0.05):     # user rule: 1/3 to 1/2 of the board
+            out.append('Groove depth must be 1/3 to 1/2 of the board thickness (%.1f to %.1f mm), so the board '
+                       'stays strong.' % (v['t'] / 3, v['t'] / 2))
         if v['gh'] < 3 or v['gh'] + v['bt'] > v['h'] - 10:
             out.append('Groove up: at least 3 mm, and the bottom must fit well below the top.')
     elif v['bt'] >= v['h'] - 10:
         out.append('Bottom too thick for this height.')
-    if o['div_fb'] or o['div_lr']:
-        if not (1.5 <= v['vd'] < v['t'] - 1):
-            out.append('Dado depth must be between 1.5 mm and the board thickness minus 1 mm.')
+    if any(div_counts(o)):
+        if not (v['t'] / 3 - 0.05 <= v['vd'] <= v['t'] / 2 + 0.05):     # user rule: 1/3 to 1/2 of the board
+            out.append('Dado depth must be 1/3 to 1/2 of the board thickness (%.1f to %.1f mm), so the board '
+                       'stays strong.' % (v['t'] / 3, v['t'] / 2))
         if v['vt'] <= 0:
             out.append('Dividers need a thickness.')
         zb = v['bt'] if o['bottom'] == 0 else v['gh'] + v['bt']
@@ -663,17 +1156,28 @@ def check(o):
                 ', '.join(n for n, x in (('sides', es), ('top', etp), ('bottom', eb)) if x < -1e-6),
                 ('make Box gap above at least the inset gap' if flush_inset(o) else
                  'make Gap per side, Box gap above and below at least the inset gap (%g mm)' % v['em'])
-                if o['size'] == 1 else 'overhangs 0 or more'))
+                if o['size'] == 1 else 'Face below the box at most the height less' if o['size'] == MINUS
+                else 'overhangs 0 or more'))
         if o['joints'] == 0 and int(o['ejoint']) == 0 and not (0.25 <= float(o['efrac']) <= 1):
             out.append('Slot depth: 0.25 to 1 x the face (1 = through).')
     return out
 
 
 def check_bank(o):
+    if is_grid(o):
+        return check_grid(o)
     um = nm.design().unitsManager
     n = int(o['nd'])
-    v = {k: um.evaluateExpression(o[k], 'mm') * 10 for k in ('oh', 'ot', 'ob', 'step', 'rev')}
+    bad = cols_problem(o)
+    if bad:
+        return [bad]
+    cols = bank_cols(o)
+    v = {k: um.evaluateExpression(o[k], 'mm') * 10 for k in ('oh', 'ot', 'ob', 'step', 'rev', 'pt')}
     out = []
+    if max(cols) > 1 and v['pt'] < 0:
+        out.append('Partition must be 0 or more.')
+    if max(cols) > 1 and (o['ff'] or has_face(o)) and int(o.get('epos', 0)) != 0 and v['rev'] > v['pt']:
+        out.append('Side by side, the reveal can be at most the partition (the faces meet on its middle).')
     if o['heights'] == 1 and v['step'] < 0:
         out.append('Taller by must be 0 or more.')
     if (o['ff'] or has_face(o)) and (v['rev'] < 0 or v['rev'] / 2 > min(v['ot'], v['ob'])):
@@ -681,15 +1185,24 @@ def check_bank(o):
     slots = bank_slots(o)
     if slots[0] <= v['ot'] + v['ob']:
         out.append('%d drawers do not fit in %g mm.' % (n, v['oh']))
+    sg, t = (um.evaluateExpression(o[k], 'mm') * 10 for k in ('sg', 't'))
+    for i, nc in enumerate(cols, 1):
+        inside = col_width(o, nc) - 2 * sg - 2 * t
+        if nc > 1 and inside < 50:
+            out.append('Row %d: %d across leaves %g mm inside each box; at least 50 mm needed (fewer across or a '
+                       'wider opening).' % (i, nc, round(inside, 1)))
     if out:
         return out
-    seen = {}
+    seen, total = {}, 0
     for i in range(1, n + 1):
-        for msg in check(bank_drawer(o, i, n, slots=slots)):
-            seen.setdefault(msg, []).append(i)
+        for c in range(1, cols[i - 1] + 1):
+            total += 1
+            tag = str(i) if cols[i - 1] == 1 else '%d.%d' % (i, c)
+            for msg in check(bank_drawer(o, i, n, slots=slots, c=c, nc=cols[i - 1])):
+                seen.setdefault(msg, []).append(tag)
     for msg, nums in seen.items():
-        out.append('%s %s: %s' % ('Drawer' if len(nums) == 1 else 'Drawers', ', '.join(map(str, nums)), msg)
-                   if len(nums) < n else msg)
+        out.append('%s: %s' % (', '.join(nums), msg)
+                   if len(nums) < total else msg)
     return out
 
 
@@ -705,12 +1218,16 @@ def face_text(o, mm, bank=False):
                  'full overlay, %g mm short of the cabinet outside (cabinet board %g mm)' % (mm('efo'), mm('ect')))
         txt = 'Faces' if bank else 'Face'
         return '%s %s; %s%s' % (txt, where, joint, ', %g mm between the faces' % mm('rev') if bank else '')
+    if o['size'] == MINUS:
+        return 'Face = the size you gave (%g x %g mm), %s thick, %s' % (mm('mw'), mm('mh'), o['et'], joint)
     return 'Face %s thick, %s' % (o['et'], joint)
 
 
 def build_bank(o):
     """Bank of drawers in one opening (open stack, no rails): one drawer per share of the opening, all sizes from the
     bank's own parameters, stacked with a Move that follows them. Returns (occurrences, text lines)."""
+    if is_grid(o):
+        return build_grid(o)
     o = dict(o, sl=catalog_length(o, o['sl']))       # 19.685 in -> 500 mm exactly
     des = nm.design()
     nm.ensure_globals(des)
@@ -722,8 +1239,11 @@ def build_bank(o):
     keys = list(OPENING_KEYS) + (['sh'] if slides else []) + ['t', 'bt']
     keys += ['sline'] if slides and o['spos'] == 1 else []
     keys += ['sback'] if slides and o['marks'] else []
+    keys += ['bl'] if o.get('obl') else []
     keys += ['gd', 'gh'] if o['bottom'] == 1 else []
-    keys += ['vt', 'vd', 'vdrop'] if (o['div_fb'] or o['div_lr']) else []
+    keys += ['vt', 'vd', 'vdrop'] if any(div_counts(o)) else []
+    keys += ['jg'] if needs_jg(o) else []
+    keys.append('bit')
     keys += {1: ['pw', 'pd'], 2: ['hl', 'hh', 'pz'], 3: ['uw', 'uh', 'ur', 'ue']}.get(o['pull'], [])
     keys += (['ft', 'fs', 'ftop', 'fb', 'rev'] + (['hd'] if o['holes'] else [])) if o['ff'] else []
     face = has_face(o)
@@ -731,12 +1251,16 @@ def build_bank(o):
     same_et = face and abs(um.evaluateExpression(o['et'], 'mm') - um.evaluateExpression(o['t'], 'mm')) < 1e-6
     graduated = o['heights'] == 1
     keys += ['step'] if graduated else []
+    cols = bank_cols(o)
+    across = max(cols) > 1
+    keys += ['pt'] if across else []
     bank_c = {'fs': 'false fronts: past the opening left and right', 'ftop': 'top false front: past the opening top',
               'fb': 'bottom false front: past the opening bottom'}
     up = des.userParameters
     for k in keys:
         e = ('%st' % B) if (k == 'bt' and same_t) or (k == 'et' and same_et) else o[k]
-        up.add(B + k, VI(e), 'mm', '%s (bank): %s' % (o['name'], bank_c.get(k) or COMMENTS.get(k, k)))
+        up.add(B + k, VI(e), 'mm', '%s (bank): %s' % (o['name'], bit_comment(o) if k == 'bit' else
+                                                       bank_c.get(k) or COMMENTS.get(k, k)))
     if face:
         up.add(B + 'ep', VI(re.sub(r'\{(\w+)\}', lambda m: B + m.group(1), face_past(o))), 'mm',
                '%s (bank): %s' % (o['name'], COMMENTS['ep']))
@@ -744,38 +1268,60 @@ def build_bank(o):
     for i in range(1, n + 1):
         e = ('(%soh - %sstep * %d) / %d + %d * %sstep' % (B, B, tri, n, i - 1, B) if graduated
              else '%soh / %d' % (B, n))
-        up.add(B + 's%d' % i, VI(e), 'mm', '%s (bank): drawer %d share of the opening height (1 = top)' % (o['name'], i))
+        up.add(B + 's%d' % i, VI(e), 'mm', '%s (bank): %s %d share of the opening height (1 = top)'
+               % (o['name'], 'row' if across else 'drawer', i))
+        if cols[i - 1] > 1:
+            up.add(B + 'w%d' % i, VI('(%sow - %d * %spt) / %d' % (B, cols[i - 1] - 1, B, cols[i - 1])), 'mm',
+                   '%s (bank): row %d, opening width of each of its %d drawers side by side'
+                   % (o['name'], i, cols[i - 1]))
     slots = bank_slots(o)
     mm = lambda k: um.evaluateExpression(o[k], 'mm') * 10
-    lines = ['%s: bank of %d drawers, parameters %s* (the drawers: %sd1_* ...)' % (o['name'], n, B, B),
-             'Opening %g x %g x %g mm, open stack; shares top to bottom: %s mm'
-             % (mm('ow'), mm('oh'), mm('od'), ', '.join('%g' % round(x, 2) for x in slots))]
+    total = sum(cols)
+    first = '%sd1_' % B if cols[0] == 1 else '%sd1_1_' % B
+    lines = ['%s: bank of %d drawers, parameters %s* (the drawers: %s* ...)' % (o['name'], total, B, first),
+             'Opening %g x %g x %g mm, open stack; %s top to bottom: %s mm'
+             % (mm('ow'), mm('oh'), mm('od'), 'row heights' if across else 'shares',
+                ', '.join('%g' % round(x, 2) for x in slots))]
+    if across:
+        lines.append('Drawers across, top row first: %s; %g mm partition between two side by side (not built: it '
+                     'carries their slides), faces meet on its middle' % (', '.join(map(str, cols)), mm('pt')))
     occs = []
     col = ('max(%sow + 2 * %sfs; %ssl) + 100 mm' % (B, B, B) if o['ff'] else
            'max(%sow + 2 * abs(%sep); %ssl + %set) + 100 mm' % (B, B, B, B) if face else 'max(%sow; %ssl) + 100 mm' % (B, B))
+    k_all = 0
     for i in range(1, n + 1):
-        s = bank_drawer(o, i, n, ref=B)
+      nc = cols[i - 1]
+      for c in range(1, nc + 1):
+        s = bank_drawer(o, i, n, ref=B, c=c, nc=nc)
         for k in keys:
-            if k not in ('oh', 'fs', 'ftop', 'fb', 'rev', 'step'):
+            if k not in ('oh', 'fs', 'ftop', 'fb', 'rev', 'step', 'pt') and not (k == 'ow' and nc > 1):
                 s[k] = B + k
-        s['_pre'] = '%sd%d_' % (B, i)
-        dx = ['%d * (%s)' % (i - 1, col)] if i > 1 else []
+        s['_pre'] = '%sd%d_' % (B, i) if nc == 1 else '%sd%d_%d_' % (B, i, c)
+        dx = ['%d * (%s)' % (k_all, col)] if k_all else []
+        k_all += 1
         s['_flat_dx'] = ' + '.join(([o['_flat_dx0']] if o.get('_flat_dx0') else []) + dx) or None  # side by side
         s['_z'] = ' + '.join(([o['_z0']] if o.get('_z0') else []) + ['%sob' % B] +
                              ['%ss%d' % (B, j) for j in range(i + 1, n + 1)])
-        s['_x'] = '%s + %ssg' % (o['_x0'], B) if o.get('_x0') else None   # the drawer's origin is its box side
+        xs = (['%s + %ssg' % (o['_x0'], B)] if o.get('_x0') else []) + (   # the drawer's origin is its box side
+            ['%d * (%sw%d + %spt)' % (c - 1, B, i, B)] if c > 1 else [])
+        s['_x'] = ' + '.join(xs) or None
+        s['_place'] = 'cabinet' if o.get('_x0') else 'bank'
         s['_y'] = '-%set' % B if face and o.get('_yface') else None     # overlay face: in front of the cabinet
         occ, sub = build(s)
         occs.append(occ)
+        if c > 1:                     # one result line per row
+            continue
         z0 = sum(slots[i:])
         hh = slots[i - 1] - mm('ot') - mm('ob')
+        tag = ('Drawer %d' % i) if nc == 1 else 'Row %d (%d drawers, each opening %g wide, box %g wide)' % (
+            i, nc, round(col_width(o, nc), 2), round(col_width(o, nc) - 2 * mm('sg'), 2))
         if not slides:
-            lines.append('Drawer %d: box %g high, its share starts %g mm up from the opening bottom'
-                         % (i, round(hh, 2), round(z0, 2)))
+            lines.append('%s: box %g high, its share starts %g mm up from the opening bottom'
+                         % (tag, round(hh, 2), round(z0, 2)))
             continue
         L = hh / 2 + mm('sh') / 2 if o['spos'] == 0 else mm('sline')
-        lines.append('Drawer %d: box %g high; top of its cabinet slide %g mm up from the opening bottom, its drawer '
-                     'slide %g mm up from the bottom of the box sides' % (i, round(hh, 2), round(z0 + mm('ob') + L, 2),
+        lines.append('%s: box %g high; top of its cabinet slide %g mm up from the opening bottom, its drawer '
+                     'slide %g mm up from the bottom of the box sides' % (tag, round(hh, 2), round(z0 + mm('ob') + L, 2),
                                                                           round(L, 2)))
     if face:
         lines.append(face_text(o, mm, bank=True))
@@ -804,13 +1350,14 @@ def engrave(o, m, comp, face, nfb, nlr):
     front_cut = []                            # the pull goes through the front (and the false front)
     if o['pull']:
         top = '{h} + {ftop}' if o['ff'] else '{h} + {etop}' if face else '{h}'
+        cx = pull_cx(o)
         if o['pull'] == 1:
-            front_cut.append(('{w} / 2 - {pw} / 2', '{w} / 2 + {pw} / 2', '%s - {pd}' % top, top))
+            front_cut.append((cx + ' - {pw} / 2', cx + ' + {pw} / 2', '%s - {pd}' % top, top))
         elif o['pull'] == 2:
-            front_cut.append(('{w} / 2 - {hl} / 2', '{w} / 2 + {hl} / 2', '%s - {pz} - {hh} / 2' % top,
+            front_cut.append((cx + ' - {hl} / 2', cx + ' + {hl} / 2', '%s - {pz} - {hh} / 2' % top,
                               '%s - {pz} + {hh} / 2' % top))
         else:
-            front_cut.append(('{w} / 2 - {uw} / 2 - {ue}', '{w} / 2 + {uw} / 2 + {ue}', '%s - {uh}' % top, top))
+            front_cut.append((cx + ' - {uw} / 2 - {ue}', cx + ' + {uw} / 2 + {ue}', '%s - {uh}' % top, top))
     holes = []
     if o['ff'] and o['holes']:
         for x in ('{hx}', '{w} - {hx}'):
@@ -840,7 +1387,8 @@ def engrave(o, m, comp, face, nfb, nlr):
                       ('z', 1), ('{t}', '{w} - {t}'), (zb, zt), [(a, b, zb, mid) for a, b in dx]))
     if o['ff']:                      # its back, against the box front
         faces.append(('False front', ('FALSE FRONT', 'FF'), ('y', '0 mm'), ('x', -1), ('z', 1),
-                      ('-{fs}', '{w} + {fs}'), ('-{fb}', '{h} + {ftop}'), list(front_cut)))
+                      ('-{fs}', '{w} + %s' % ('{ffr}' if o.get('ffr') else '{fs}')), ('-{fb}', '{h} + {ftop}'),
+                      list(front_cut)))
     have = {b.name for b in comp.bRepBodies}
     todo = [dict(body=n, labels=ne.labels(name, *parts), plane=pl, r=r, u=u, rr=rr, ur=ur, obst=ob)
             for n, parts, pl, r, u, rr, ur, ob in faces if n in have]
@@ -854,7 +1402,7 @@ def engrave(o, m, comp, face, nfb, nlr):
 
 def build(o):
     """Builds the drawer from the dialog options o. Returns (occurrence, text lines)."""
-    if o['size'] == 1 and not o.get('_pre'):
+    if slide_mode(o) and not o.get('_pre'):
         o = dict(o, sl=catalog_length(o, o['sl']))   # 19.685 in -> 500 mm exactly
     des = nm.design()
     nm.ensure_globals(des)
@@ -865,10 +1413,16 @@ def build(o):
     face = has_face(o)
     same_et = face and abs(um.evaluateExpression(o['et'], 'mm') - um.evaluateExpression(o['t'], 'mm')) < 1e-6
     face_t = [('et', '{t}' if same_et else o['et'])] if face else []    # the face: its own thickness (3/4" on 1/2")
-    if o['size'] == 1:
-        params = [(k, o[k]) for k in OPENING_KEYS] + [('t', o['t'])] + face_t + [
-            ('w', '{ow} - 2 * {sg}'), ('d', '{sl} + {et}' if face else '{sl}'), ('h', '{oh} - {ot} - {ob}')]
+    if slide_mode(o):
+        if o['size'] == MINUS:      # the typed / picked face size is a parameter: Change Parameters resizes the box
+            params = [(k, o[k]) for k in MINUS_KEYS + ('sg', 'sl')] + [('t', o['t'])] + face_t + [
+                ('w', '{mw} - 2 * {sg}'), ('d', '%s + {et}' % box_len(o) if face else box_len(o)), ('h', '{mh} - {eb}' if face else '{mh}')]
+        else:
+            params = [(k, o[k]) for k in OPENING_KEYS] + [('t', o['t'])] + face_t + [
+                ('w', '{ow} - 2 * {sg}'), ('d', '%s + {et}' % box_len(o) if face else box_len(o)), ('h', '{oh} - {ot} - {ob}')]
         # overall depth with a face: the face is in front of the sides, the sides = the slide
+        if o.get('obl'):
+            params.insert(0, ('bl', o['bl']))
         if has_slides(o):
             params += [('sh', o['sh']), ('sline', '{h} / 2 + {sh} / 2' if o['spos'] == 0 else o['sline'])]
             if o['marks']:
@@ -876,23 +1430,32 @@ def build(o):
     else:
         params = [('t', o['t'])] + face_t + [('w', o['w']), ('d', o['d']), ('h', o['h'])]
     params += [('bt', '{t}' if same_t else o['bt'])]      # t / et come first: the face depth {sl} + {et} needs it
+    if needs_jg(o):
+        params.append(('jg', o['jg']))                      # glue gap per side: joints, groove, dados
+    params.append(('bit', o.get('bit') or 'nmj_bit'))       # the drawer's own bit: reliefs, groove, dados, marks
     blind = face and o['joints'] == 0 and int(o['ejoint']) == 0
     if face:
         params += face_params(o)
+        if o.get('er'):                # side by side in a bank: the face reaches a different amount past the right
+            params.append(('er', o['er']))
         if blind:
             params.append(('fd', '%g * {et}' % float(o['efrac'])))
     if o['top']:
         params.append(('tt', '{bt}' if o['bottom'] == 0 else '{t}'))
     if o['bottom'] == 1:
-        params += [('gd', o['gd']), ('gh', o['gh']), ('gg', 'nmj_gap')]
-    nfb, nlr = int(o['div_fb']), int(o['div_lr'])
+        params += [('gd', o['gd']), ('gh', o['gh']), ('gg', '{jg}'),
+                   ('gw', 'max({bt} + 2 * {gg}; {bit})')]   # a thin bottom: the groove is as wide as the bit
+    nfb, nlr = div_counts(o)
     if o['bottom'] == 1 or nfb or nlr:
         params.append(('ge', '1 mm'))
+    if o['bottom'] == 1:      # 45 deg corner chamfer on the bottom panel: clears the round groove ends (bit radius)
+        params.append(('gc', '{gd} - 2 * {ge} + {bit} / 2 + 0.3 mm'))
     if nfb or nlr:
         params += [('vt', o['vt']), ('vd', o['vd']), ('vdrop', o['vdrop'])]
-        narrow = (um.evaluateExpression(o['vt'], 'mm') + 2 * up.itemByName('nmj_gap').value
-                  < up.itemByName('nmj_bit').value - 1e-6)   # thin ply: the bit sets the width
-        params.append(('vw', 'max({vt} + 2 * nmj_gap; nmj_bit)'))   # follows vt and the bit later too
+        narrow = (um.evaluateExpression(o['vt'], 'mm') + 2 * um.evaluateExpression(o['jg'], 'mm')
+                  < bit_mm(o) / 10 - 1e-6)                    # thin ply: the bit sets the width
+        params.append(('vw', 'max({vt} + 2 * {jg}; {bit})'))   # follows vt and the bit later too
+        params.append(('vc', '{bit} / 2 + 0.3 mm'))   # divider ends stepped up / down inside a closed dado end
         for key, n, span in (('vx', nfb, '{w}'), ('vy', nlr, '{d}')):
             for i in range(1, n + 1):
                 if key == 'vy' and face:          # front to back: from the inside of the face
@@ -907,11 +1470,16 @@ def build(o):
         params += [('uw', o['uw']), ('uh', o['uh']), ('ur', o['ur']), ('ue', o['ue'])]
     if o['ff']:
         params += [('ft', o['ft']), ('fs', o['fs']), ('ftop', o['ftop']), ('fb', o['fb'])]
+        if o.get('ffr'):
+            params.append(('ffr', o['ffr']))
         if o['holes']:
             params += [('hd', o['hd']), ('hx', '50 mm'), ('hz', '30 mm')]
     exp = lambda e: re.sub(r'\{(\w+)\}', lambda m: pre + m.group(1), e)
     for k, e in params:
-        c = COMMENTS.get(k) or ('%s divider %s: centre from the %s' % (
+        c = ('face past the left box side' if k == 'es' and o.get('er') else
+             'false front past the left box side' if k == 'fs' and o.get('ffr') else
+             bit_comment(o) if k == 'bit' else COMMENTS.get(k)) or (
+            '%s divider %s: centre from the %s' % (
             'front-to-back' if k.startswith('vx') else 'left-to-right', k[2:], 'left' if k.startswith('vx') else 'front'))
         up.add(pre + k, VI(exp(e)), 'mm', '%s: %s' % (o['name'], c))
 
@@ -924,7 +1492,7 @@ def build(o):
         lay0 = o['layout'] == 0
         walls = (('Left', '0', '{et}', '{t}', '{d}' if lay0 else '{d} - {t}'),
                  ('Right', '{w} - {t}', '{et}', '{w}', '{d}' if lay0 else '{d} - {t}'),
-                 ('Front', '-{es}', '0', '{w} + {es}', '{et}'),
+                 ('Front', '-{es}', '0', '{w} + %s' % ('{er}' if o.get('er') else '{es}'), '{et}'),
                  ('Back', '{t}' if lay0 else '0', '{d} - {t}', '{w} - {t}' if lay0 else '{w}', '{d}'))
     elif o['layout'] == 0:        # front & back between the sides
         walls = (('Left', '0', '0', '{t}', '{d}'), ('Right', '{w} - {t}', '0', '{w}', '{d}'),
@@ -945,6 +1513,8 @@ def build(o):
     exprs = dict(nm.DEFAULT_EXPR)
     exprs['relief'] = str(int(o['relief']))
     exprs['ratio'] = '%g' % float(o.get('fr', 2.0))
+    exprs['gap'] = pre + 'jg'                     # the drawer's own glue gap (not the document's nmj_gap)
+    exprs['bit_d'] = pre + 'bit'                  # and its own bit: the finger dogbones / T-bones
     if o['joints'] == 0:
         by_pair = ({frozenset(('Front', n)): {'depth': pre + 'fd'}
                     for n in ('Left', 'Right', 'Bottom', 'Top')} if blind else None)
@@ -955,32 +1525,56 @@ def build(o):
     sides = lambda *names: [m.body(n) for n in names]
     if o['bottom'] == 1:
         m.box('Bottom groove', '{t} - {gd}', yf + ' - {gd}', '{w} - {t} + {gd}', '{d} - {t} + {gd}',
-              '{gh} - {gg}', '{gh} + {bt} + {gg}', CUT, sides('Left', 'Right', 'Front', 'Back'))
-        m.box('Bottom', '{t} - {gd} + {ge}', yf + ' - {gd} + {ge}', '{w} - {t} + {gd} - {ge}', '{d} - {t} + {gd} - {ge}',
-              '{gh}', '{gh} + {bt}')
-        lines.append('Bottom %s in a %s deep groove' % (o['bt'], o['gd']))
+              '{gh} - {gg}', '{gh} - {gg} + {gw}', CUT, sides('Left', 'Right', 'Front', 'Back'))
+        bot = m.box('Bottom', '{t} - {gd} + {ge}', yf + ' - {gd} + {ge}', '{w} - {t} + {gd} - {ge}',
+                    '{d} - {t} + {gd} - {ge}', '{gh}', '{gh} + {bt}')
+        m.corner_chamfer(bot, 2, '{gc}', 'Bottom corners')
+        gc, gd, ge = [up.itemByName(pre + k).value * 10 for k in ('gc', 'gd', 'ge')]
+        lines.append('Bottom %s in a %s deep groove, corners chamfered %.1f mm (the bit leaves round groove ends)'
+                     % (o['bt'], o['gd'], gc))
+        gw, bt = up.itemByName(pre + 'gw').value * 10, nm.design().unitsManager.evaluateExpression(o['bt'], 'mm') * 10
+        if gw > bt + 2 * up.itemByName(pre + 'gg').value * 10 + 0.01:     # a bit wider than the bottom + glue gap
+            lines.append('Note: the groove is %.2f mm wide (the bit) for a %.1f mm bottom, so the bottom sits loose '
+                         '(%.1f mm play): glue or shim it, or a thicker bottom / smaller bit.' % (gw, bt, gw - bt))
+        if gc >= 2 * (gd - ge):
+            lines.append('Note: the groove is shallower than the bit radius + 0.3 mm, so the bottom corner chamfers '
+                         'show a little at the inside corners.')
     if nfb or nlr:
         zb = '{bt}' if o['bottom'] == 0 else '{gh} + {bt}'
         ztop = '{h} - {tt}' if o['top'] else '{h}'
         zt = '%s - {vdrop}' % ztop                          # top edge of the dividers
         zdado = ztop if o['top'] else '{h} + 1 mm'
+
+        def dado_steps(tag, x0, y0, x1, y1, div):
+            # The bit leaves round ends where a dado stops (bit radius in its corners). The part of the divider
+            # inside the dado steps back from a closed end by bit radius + 0.3 mm, so it never hits them. Hidden
+            # in the dado. At the top it only bites when the dividers come within that of the top board; otherwise
+            # it takes 0.01 mm off the hidden tongue, so the cut never misses (a cut that misses is a warning).
+            m.box('Dado step %s bottom' % tag, x0, y0, x1, y1, '%s - 1 mm' % zb, '%s + {vc}' % zb, CUT, sides(div))
+            if o['top']:
+                m.box('Dado step %s top' % tag, x0, y0, x1, y1, 'min(%s - 0.01 mm; %s - {vc})' % (zt, ztop), '%s + 1 mm' % zt,
+                      CUT, sides(div))
         for i in range(1, nfb + 1):       # front to back: dados in the front and back
             c = '{vx%d}' % i
             m.box('Dado F-B %d' % i, '%s - {vw} / 2' % c, yf + ' - {vd}', '%s + {vw} / 2' % c,
                   '{d} - {t} + {vd}', zb, zdado, CUT, sides('Front', 'Back'))
             m.box('Divider F-B %d' % i, '%s - {vt} / 2' % c, yf + ' - {vd} + {ge}', '%s + {vt} / 2' % c,
                   '{d} - {t} + {vd} - {ge}', zb, zt)
+            for end, (y0, y1) in (('front', (yf + ' - {vd} - 1 mm', yf)), ('back', ('{d} - {t}', '{d} - {t} + {vd} + 1 mm'))):
+                dado_steps('F-B %d %s' % (i, end), '%s - {vw}' % c, y0, '%s + {vw}' % c, y1, 'Divider F-B %d' % i)
         for i in range(1, nlr + 1):       # left to right: dados in the sides
             c = '{vy%d}' % i
             m.box('Dado L-R %d' % i, '{t} - {vd}', '%s - {vw} / 2' % c, '{w} - {t} + {vd}',
                   '%s + {vw} / 2' % c, zb, zdado, CUT, sides('Left', 'Right'))
             m.box('Divider L-R %d' % i, '{t} - {vd} + {ge}', '%s - {vt} / 2' % c, '{w} - {t} + {vd} - {ge}',
                   '%s + {vt} / 2' % c, zb, zt)
+            for end, (x0, x1) in (('left', ('{t} - {vd} - 1 mm', '{t}')), ('right', ('{w} - {t}', '{w} - {t} + {vd} + 1 mm'))):
+                dado_steps('L-R %d %s' % (i, end), x0, '%s - {vw}' % c, x1, '%s + {vw}' % c, 'Divider L-R %d' % i)
         txt = ' + '.join(t for t in ('%d front-to-back' % nfb if nfb else '', '%d left-to-right' % nlr if nlr else '') if t)
         lines.append('%s divider(s) in %s deep dados' % (txt, o['vd']))
         if narrow:
-            lines.append('Dados / notches as wide as the bit (%.2f mm) for the %s dividers'
-                         % (up.itemByName('nmj_bit').value * 10, o['vt']))
+            lines.append('Note: dados / notches as wide as the bit (%.2f mm) for the %s dividers, so the dividers '
+                         'sit loose: glue or shim them, or thicker dividers / a smaller bit.' % (bit_mm(o), o['vt']))
         if nfb and nlr:                   # half-laps where they cross: F-B notched from the top, L-R from the bottom
             mid = '(%s + %s) / 2' % (zb, zt)
             relief = int(o['relief'])
@@ -1002,11 +1596,11 @@ def build(o):
         # They stop one bit width short of the front / back boards, so they never cross a finger, slot or dogbone
         # (a groove over the joint would confuse the machining).
         cut = sides('Left', 'Right')
-        clear = '{t} + nmj_bit'
+        clear = '{t} + {bit}'
         if face:
             y0 = '{et} + {sback}'                        # the sides start behind the face; nothing crosses them there
         else:
-            y0 = clear if (um.evaluateExpression(o['t'], 'mm') + up.itemByName('nmj_bit').value
+            y0 = clear if (um.evaluateExpression(o['t'], 'mm') + bit_mm(o) / 10
                           >= um.evaluateExpression(o['sback'], 'mm')) else '{sback}'
         for x0, x1 in (('0', '{smd}'), ('{w} - {smd}', '{w}')):
             m.box('Slide line', x0, y0, x1, '{d} - (%s)' % clear, '{sline} - {sh} / 2 - {smw} / 2',
@@ -1014,7 +1608,8 @@ def build(o):
         lines.append('Slide line grooves on both sides, on the centre line of the slide, clear of the joints')
     fronts = ['Front']
     if o['ff']:
-        m.box('False front', '-{fs}', '-{ft}', '{w} + {fs}', '0', '-{fb}', '{h} + {ftop}')
+        m.box('False front', '-{fs}', '-{ft}', '{w} + %s' % ('{ffr}' if o.get('ffr') else '{fs}'), '0', '-{fb}',
+              '{h} + {ftop}')
         fronts.append('False front')
         if o['holes']:
             sk = m.front_sketch('Screw holes')
@@ -1026,19 +1621,38 @@ def build(o):
     if o['pull']:
         top = '{h} + {ftop}' if o['ff'] else '{h} + {etop}' if face else '{h}'
         sk = m.front_sketch('Pull')
+        cx = pull_cx(o)
         if o['pull'] == 3:
-            sk = m.notch_pull(top, um.evaluateExpression(o['ue'], 'mm') > 1e-6, sk)
+            sk = m.notch_pull(top, um.evaluateExpression(o['ue'], 'mm') > 1e-6, sk, cx)
         elif o['pull'] == 1:        # circle through both ends of the scoop and its lowest point
             r = '({pw} * {pw} / 4 + {pd} * {pd}) / (2 * {pd})'      # Fusion rejects ^ on lengths
-            m.front_circle(sk, '{w} / 2', '%s - {pd} + %s' % (top, r), '2 * %s' % r)
+            m.front_circle(sk, cx, '%s - {pd} + %s' % (top, r), '2 * %s' % r)
         else:
             zc = '%s - {pz}' % top
             half = '({hl} - {hh}) / 2'
-            m.front_rect(sk, '{w} / 2 - %s' % half, '%s - {hh} / 2' % zc, '{w} / 2 + %s' % half, '%s + {hh} / 2' % zc)
+            m.front_rect(sk, '%s - %s' % (cx, half), '%s - {hh} / 2' % zc, '%s + %s' % (cx, half), '%s + {hh} / 2' % zc)
             for sgn in ('-', '+'):
-                m.front_circle(sk, '{w} / 2 %s %s' % (sgn, half), zc, '{hh}')
+                m.front_circle(sk, '%s %s %s' % (cx, sgn, half), zc, '{hh}')
         m.extrude(sk, CUT, parts=sides(*fronts), through='2 * ({t} + {ft}) + 10 mm' if o['ff'] else
                   '2 * {et} + 10 mm' if face else '2 * {t} + 10 mm').name = 'Pull'
+    if o['size'] == MINUS:
+        mm = lambda k: um.evaluateExpression(o[k], 'mm') * 10
+        sp = SLIDES[o['slide']]
+        less = mm('eb') if has_face(o) else 0
+        lines.insert(0, SIZE_WORD[1 if o.get('ff') else int(o.get('front', 0))].capitalize() + ' %g x %g mm -> box %g wide (%g - 2 x %g mm slide gap) x %g high%s x %g deep'
+                     % (mm('mw'), mm('mh'), mm('mw') - 2 * mm('sg'), mm('mw'), mm('sg'), mm('mh') - less,
+                        (' (%g - %g face below the box)' % (mm('mh'), less)) if less else '',
+                        mm('bl') if o.get('obl') else mm('sl')))
+        L = (mm('mh') - less) / 2 + mm('sh') / 2 if o['spos'] == 0 else mm('sline')
+        if not has_slides(o):
+            lines.insert(1, 'No slides: %g mm play per side' % mm('sg'))
+        else:
+            lines.insert(1, '%s, %g mm, %s: top of the drawer slide %g mm up from the bottom edge of the box sides '
+                         '(its centre line %g mm up), %g mm back from the box front (follows %s_sline)'
+                         % (sp['name'], mm('sl'), 'centred on the sides' if o['spos'] == 0 else 'typed line', round(L, 2),
+                            round(L - mm('sh') / 2, 2), mm('sback'), pre.rstrip('_')))
+        lines.insert(2, 'Picked or typed sizes are parameters %smw / %smh: change them in Change Parameters'
+                     % (pre, pre))
     if o['size'] == 1:
         mm = lambda k: um.evaluateExpression(o[k], 'mm') * 10
         sp = SLIDES[o['slide']]
@@ -1065,6 +1679,7 @@ def build(o):
                      % (round(fm('w') + 2 * fm('es'), 2), round(fm('h') + fm('etop') + fm('eb'), 2),
                         round(fm('es'), 2), round(fm('etop'), 2), round(fm('eb'), 2)))
     lines.insert(0, '%s: parameters %s* (Modify > Change Parameters)' % (o['name'], pre))
+    lines.insert(1, bit_line(o))
     if o.get('engrave'):          # before the move to its place: that move takes every body, the names too
         try:
             lines.append(engrave(o, m, comp, face, nfb, nlr))
@@ -1077,7 +1692,8 @@ def build(o):
             bodies.add(b)
         mi = comp.features.moveFeatures.createInput2(bodies)
         mi.defineAsTranslateXYZ(VI(o.get('_x') or '0 mm'), VI(o.get('_y') or '0 mm'), VI(o.get('_z') or '0 mm'), True)
-        comp.features.moveFeatures.add(mi).name = 'To its place in the %s' % ('cabinet' if o.get('_x') else 'bank')
+        comp.features.moveFeatures.add(mi).name = 'To its place in the %s' % (
+            o.get('_place') or ('cabinet' if o.get('_x') else 'bank'))
     if o.get('flat'):
         try:
             import nm_flat
@@ -1093,7 +1709,16 @@ def build(o):
 # ----------------------------------------------------------------------------------------------- dialog
 TIPS = {
     'size': 'Box outside sizes: type the box. Cabinet opening + slides: type the opening, the box size follows '
-            '(width = opening - 2 x slide gap, height = opening - gaps, depth = slide length).',
+            '(width = opening - 2 x slide gap, height = opening - gaps, depth = slide length). Box outside minus '
+            'slides: type or pick the face (or the space), no cabinet needed: width = it - 2 x slide gap, height = it '
+            '(a drawer face: minus the face below the box), depth = slide length.',
+    'pick': 'Click a face: it fills Width and Height. Click a standing edge: Height. Click an edge lying flat: '
+            'Width (the next flat one: Height). The number becomes a parameter, so Change Parameters can change it '
+            'later. You can also type sums (17 - 1/4) or a parameter name in Width / Height.',
+    'mw': 'Width of the drawer face, the false front or (plain box) the space. Box width = this - 2 x Gap per side (the slides). Sums and '
+          'parameter names work, as in Fusion.',
+    'mh': 'Box height (a drawer face: the face height, the box is "Face below the box" less). Pick the face or edge '
+          'you want, or type a sum such as 6" - 1/4".',
     'ow': 'Width of the cabinet opening (inside, side to side).', 'oh': 'Height of the opening.',
     'od': 'Depth of the opening, front edge to the back. Picks the longest slide that fits.',
     'slide': 'Sets the gap per side, the slide height / setback and the lengths the slides come in (the longest that '
@@ -1123,6 +1748,17 @@ TIPS = {
     'w': 'Outside width, left to right.', 'd': 'Outside depth, front to back.', 'h': 'Outside height of the sides.',
     't': 'Thickness of the sides, front and back. Default 12 mm = 1/2" Baltic birch (measure your sheet).',
     'relief': 'Inside corners of the finger joints: dogbones or T-bones (see NM Joint).',
+    'bitpick': 'The router bit that will cut this drawer: it sizes the dogbones / T-bones, the bottom groove and '
+               'the divider dados (never narrower than the bit). Pick it from your NM Shop Library: its number and '
+               'description stay with the drawer (parameter comment, result message, Edit) and Bit diameter fills with '
+               'the library size; overwrite that with what you measure. "Measured / typed size": just a diameter, no '
+               'tool named. Document bit: follows nmj_bit. Parameter <name>_bit.',
+    'bit_custom': 'Bit diameter in any unit (6.30 mm, 1/4 in). Picking a bit fills in its library size; type what '
+                  'your caliper reads over it. It must stay within 0.5 mm of the picked bit (a bigger difference '
+                  'means another bit or a typo, so OK goes off).',
+    'jg': 'Glue gap (joint clearance) PER SIDE: each finger / tab is this much smaller on each side and its notch '
+          'this much bigger, so the total play is twice this (0.2 mm = 0.4 mm, best in the 1 Dec fit test). Also used '
+          'for the bottom groove and the divider dados. Parameter <name>_jg: Change Parameters changes it later.',
     'fr': 'Finger and tab width = this x the board thickness (2 = twice the board; 2.5 or 3 = wider fingers). '
           'A low side still gets at least 3 fingers, so they come out narrower there (the result says so).',
     'joints': 'Finger joints and tabs cut by the CNC, or none: plain panels that butt against each other, '
@@ -1130,8 +1766,9 @@ TIPS = {
     'top': 'Closed box: a top board, finger-jointed like the bottom.',
     'bottom': 'Finger-jointed: tabs into all four sides. In a groove: a panel that slides into a groove in the sides.',
     'bt': 'Bottom thickness (same as the boards = linked to them).',
-    'gd': 'How deep the groove goes into the sides (less than the board).',
+    'gd': 'How deep the groove goes into the sides: 1/3 to 1/2 of the board thickness, so the board stays strong.',
     'gh': 'From the bottom edge of the sides to the underside of the panel.',
+    'divs': 'Tick to put dividers in. Unticked: no dividers, and the counts below are kept for next time.',
     'div_fb': 'Dividers running from the front to the back (left / right compartments), in dados in the front and '
               'back, evenly spaced. Move one later with its _vx1, _vx2 ... parameter.',
     'div_lr': 'Dividers running from left to right (front / back compartments), in dados in the sides. Move one '
@@ -1139,7 +1776,7 @@ TIPS = {
               'as set in Corners.',
     'vstock': 'Divider stock. 1/4" ply = 6 mm: the dados and notches are then cut as wide as the bit (nmj_bit), '
               'e.g. 6.35 mm for a 1/4" bit. Other: type the thickness below.',
-    'vt': 'Divider thickness.', 'vd': 'Dado depth in the walls.',
+    'vt': 'Divider thickness.', 'vd': 'Dado depth in the walls: 1/3 to 1/2 of the board thickness.',
     'vdrop': 'Dividers this much lower than the top of the sides.',
     'pull': 'A cut-out in the front to pull the drawer.',
     'pw': 'Width of the scoop at the top edge.', 'pd': 'How deep the scoop goes (at most half the width).',
@@ -1176,8 +1813,16 @@ TIPS = {
     'ft': 'False front thickness.', 'fs': 'Overhang left and right.', 'ftop': 'Overhang at the top.',
     'fb': 'Overhang at the bottom.', 'holes': 'Clearance holes in the box front for the screws.',
     'hd': 'Screw clearance hole diameter.',
-    'nd': 'More than 1 = a bank of drawers stacked in this one opening (no rails between them). Each drawer gets '
+    'obl': 'Ticked: the box gets its own length (the sides), e.g. 17 in on 400 mm slides. Unticked: the box is as '
+           'long as the slides. The box must be at least as long as the slides.',
+    'bl': 'Length of the box sides (without the face). Change it later in Change Parameters.',
+    'nd': 'Rows of drawers stacked in this one opening (no rails between them). More than 1 = a bank: each row gets '
           'its share of the opening height; the gaps above / below apply to every drawer.',
+    'cols': 'Drawers side by side in each row, top row first, e.g. "2, 1" = 2 on top, 1 full-width drawer below. '
+            'Leave 1 for one drawer per row. Each drawer gets its own parameters (e.g. Bank_d1_2_ = row 1, drawer 2).',
+    'pt': 'Partition between two drawers side by side (their slides mount on it). It is not built; its thickness comes '
+          'off the row width, and the faces meet on its middle with the reveal between them (inset faces: the inset '
+          'gap to it).',
     'heights': 'All the same, or graduated (kitchen style): each drawer is Taller by more than the one above it.',
     'step': 'How much higher each drawer is than the one above it.',
     'rev': 'Bank of drawers: the gap between the drawer faces (or false fronts), 1/8" = 3.175 mm by default. With '
@@ -1190,6 +1835,16 @@ TIPS = {
                'or Engrave, e.g. the 60 deg V-bit 0.5 mm deep (a line about 0.6 mm wide). They follow size changes and '
                'come along on the flat copies.',
     'eh': 'Height of the capitals (1/4 in = 6.35 mm).',
+    'multi': 'Several drawers at once, in a grid: columns side by side, rows below each other. Every drawer has its '
+             'own Width and Height (nothing has to add up). Untick a drawer to leave that space empty. In "Cabinet '
+             'opening + slides" use Rows / Across instead.',
+    'grows': 'Rows of drawers, below each other (top row first in the table).',
+    'gcols': 'Drawers side by side in each row.',
+    'cgap': 'Space between two drawers side by side and between the rows (0 = touching).',
+    'gtab': 'Each drawer: tick = make it (untick = leave the space empty), W = width, H = height. Type sums, inches '
+            '(17", 17 1/4", 17" - 6 mm) or parameter names; Pick from model fills the drawer you edited last. '
+            'Minus slides: W / H are the face or space; Box sizes: they are the box. Name: each drawer its own '
+            '(Top Left, Bottom, ... from its place until you type one).',
 }
 
 
@@ -1229,10 +1884,58 @@ def fill_presets(dd, sel=PICK):
         applying = was
 
 
+_tools = []          # NM Shop Library flat end mills [(diameter cm, number, description)], read when the dialog opens
+
+
+def bit_choice(it):
+    """(bit expression, bitname, library size) from the Router bit list and the Diameter field (measured or typed)."""
+    dd = it('bitpick')
+    i = dd.selectedItem.index if dd.selectedItem else 0
+    if i == 0:
+        return 'nmj_bit', '', ''
+    e = it('bit_custom').expression
+    if i <= len(_tools):
+        d, n, desc = _tools[i - 1]
+        return e, 'T%d: %s' % (n, desc), '%g mm' % round(d * 10, 4)
+    return e, '', ''
+
+
+def set_bit(it, o):
+    """Select the drawer's bit in the list by its tool number (else Measured / typed) and show its diameter."""
+    dd, e = it('bitpick'), (o.get('bit') or 'nmj_bit').strip()
+    i = 0
+    if e != 'nmj_bit':
+        m = re.match(r'T(\d+):', o.get('bitname') or '')
+        i = next((k + 1 for k, (d, n, _) in enumerate(_tools) if m and n == int(m.group(1))), dd.listItems.count - 1)
+        it('bit_custom').expression = e         # the diameter as kept (measured or typed)
+    dd.listItems.item(i).isSelected = True
+
+
+def add_bit(c, o):
+    global _tools
+    try:
+        _tools = nm.library_tools()
+    except Exception:
+        _tools = []
+    dd = _tip(c.addDropDownCommandInput('bitpick', 'Router bit', adsk.core.DropDownStyles.TextListDropDownStyle))
+    gb = nm.design().userParameters.itemByName('nmj_bit')
+    dd.listItems.add('Document bit nmj_bit (%s)' % (gb.expression if gb else '6.35 mm'), True)
+    for d, n, desc in _tools:
+        short = desc if len(desc) <= 60 else desc[:58].rstrip() + '...'
+        dd.listItems.add('T%d: %s (%.2f mm)' % (n, short, d * 10), False)
+    dd.listItems.add('Measured / typed size (no tool from the list)', False)
+    _tip(c.addValueInput('bit_custom', 'Bit diameter', 'mm', VI('1/4 in')))
+    set_bit(c.itemById, o)
+
+
 def add_inputs(inputs, o):
     val = lambda ch, k, label: _tip(ch.addValueInput(k, label, 'mm', VI(o[k])))
     memo.clear()
+    _tip(inputs.addStringValueInput('name', 'Name', o.get('single_name') or o['name']))   # first: Top Left, ...
     _dropdown(inputs, 'units', 'Units', UNITS, int(o.get('units', 0))).tooltip = UNITS_TIP
+    _dropdown(inputs, 'front', 'Box type', FRONTS, 1 if o['ff'] else int(o.get('front', 0)))   # first: the rest follows
+    val(inputs, 'jg', 'Glue gap / side')    # with the bit: what the joints are cut for, kept in sight at the top
+    add_bit(inputs, o)
     add_err(inputs)
     g = inputs.addGroupCommandInput('g_preset', 'Presets')
     g.isExpanded = bool(load_presets())
@@ -1244,9 +1947,22 @@ def add_inputs(inputs, o):
     g = inputs.addGroupCommandInput('g_open', 'Size')
     c = g.children
     _dropdown(c, 'size', 'Size from', SIZES, o['size'])
+    _tip(c.addBoolValueInput('multi', 'Multiple', True, '', bool(o.get('multi'))))
+    _tip(c.addIntegerSpinnerCommandInput('grows', 'Rows', 1, GRID_MAX[0], 1, int(o.get('grows', 1))))
+    _tip(c.addIntegerSpinnerCommandInput('gcols', 'Side by side', 1, GRID_MAX[1], 1, int(o.get('gcols', 2))))
+    val(c, 'cgap', 'Gap between')
+    grid_table(c)
+    sel = _tip(c.addSelectionInput('pick', 'Pick from model', 'Click an edge, a sketch line or a face'))
+    for f in ('LinearEdges', 'SketchLines', 'PlanarFaces'):
+        sel.addSelectionFilter(f)
+    sel.setSelectionLimits(0, 1)
+    val(c, 'mw', 'Width')
+    val(c, 'mh', 'Height')
     for k, label in (('ow', 'Opening width'), ('oh', 'Opening height'), ('od', 'Opening depth')):
         val(c, k, label)
-    _tip(c.addIntegerSpinnerCommandInput('nd', 'Drawers', 1, 12, 1, int(o['nd'])))
+    _tip(c.addIntegerSpinnerCommandInput('nd', 'Rows', 1, 12, 1, int(o['nd'])))
+    _tip(c.addStringValueInput('cols', 'Across, top row first', str(o.get('cols') or '1')))
+    val(c, 'pt', 'Partition')
     _dropdown(c, 'heights', 'Heights', HEIGHTS, o['heights'])
     val(c, 'step', 'Taller by')
     _dropdown(c, 'slide', 'Slides', [x['name'] for x in SLIDES], o['slide'])
@@ -1256,9 +1972,10 @@ def add_inputs(inputs, o):
     for k, label in (('sh', 'Slide height'), ('sline', 'Slide line up'), ('sback', 'Slide setback')):
         val(c, k, label)
     _tip(c.addBoolValueInput('marks', 'Mark slide lines', True, '', o['marks']))
+    _tip(c.addBoolValueInput('obl', 'Own box length', True, '', bool(o.get('obl'))))
+    val(c, 'bl', 'Box length')
     g = inputs.addGroupCommandInput('g_box', 'Box')
     c = g.children
-    _tip(c.addStringValueInput('name', 'Name', o['name']))
     _dropdown(c, 'layout', 'Layout', LAYOUTS, o['layout'])
     for k, label in (('w', 'Width'), ('d', 'Depth'), ('h', 'Height'), ('t', 'Boards')):
         val(c, k, label)
@@ -1273,8 +1990,9 @@ def add_inputs(inputs, o):
     val(c, 'gd', 'Groove')
     val(c, 'gh', 'Up')
     g = inputs.addGroupCommandInput('g_div', 'Dividers')
-    g.isExpanded = bool(o['div_fb'] or o['div_lr'])
+    g.isExpanded = any(div_counts(o))
     c = g.children
+    _tip(c.addBoolValueInput('divs', 'Dividers', True, '', bool(o['divs'])))
     _tip(c.addIntegerSpinnerCommandInput('div_fb', 'Front-to-back', 0, 20, 1, int(o['div_fb'])))
     _tip(c.addIntegerSpinnerCommandInput('div_lr', 'Left-to-right', 0, 20, 1, int(o['div_lr'])))
     _dropdown(c, 'vstock', 'Stock', [n for n, _ in VSTOCK], vstock_index(o['vt']))
@@ -1294,11 +2012,9 @@ def add_inputs(inputs, o):
     val(c, 'uh', 'Depth')
     val(c, 'ur', 'Corner r')
     val(c, 'ue', 'Top edge r')
-    g = inputs.addGroupCommandInput('g_ff', 'Front')
-    front = 1 if o['ff'] else int(o.get('front', 0))
-    g.isExpanded = bool(front)
+    g = inputs.addGroupCommandInput('g_ff', 'Face / false front')
+    g.isExpanded = bool(o['ff'] or int(o.get('front', 0)))
     c = g.children
-    _dropdown(c, 'front', 'Front', FRONTS, front)
     val(c, 'et', 'Face thick')
     _dropdown(c, 'ejoint', 'Into the face', EJOINTS, int(o['ejoint']))
     _tip(c.addFloatSpinnerCommandInput('efrac', 'Slot depth x face', '', 0.25, 1, 0.05, float(o['efrac'])))
@@ -1322,15 +2038,287 @@ def add_inputs(inputs, o):
     val(inputs, 'eh', 'Letter height')
     _tip(inputs.addBoolValueInput('flat', 'Lay flat', True, '', o['flat']))
     inputs.addTextBoxCommandInput('msg', '', '', 3, True)
+    global grid_touched, last_cell, last_pick
+    grid_touched = bool(o.get('grid'))
+    last_cell, last_pick = (1, 1), ''       # a new dialog: nothing of the last one (Pick fills drawer 1.1 first)
+    typing[0] = False
+    pending.pop('msg', None)
+    seen_errs.clear()
+    dlg[0] = inputs
+    grid_rebuild(inputs, grid_cells(dict(DEFAULTS, **o)))
     show(inputs)
-    to_units(inputs, VALUE_KEYS, memo)
+    to_units(inputs, VALUE_KEYS + grid_value_ids(), memo)
     fit(inputs)
+
+
+def picked_size(ent):
+    """(width, height) in mm from a picked planar face, (length, None) from an edge or sketch line, else None."""
+    face = adsk.fusion.BRepFace.cast(ent)
+    if face:
+        lin = []
+        for e in face.edges:
+            ln = adsk.core.Line3D.cast(e.geometry)
+            if ln:
+                d = ln.startPoint.vectorTo(ln.endPoint)
+                if d.length > 1e-9:
+                    d.normalize()
+                    lin.append((e.length * 10, d))
+        if lin:
+            w, dw = max(lin, key=lambda x: x[0])
+            hs = [L for L, d in lin if abs(d.dotProduct(dw)) < 0.1]
+            if hs:
+                h = max(hs)
+                return (w, h) if w >= h else (h, w)
+        bb = face.boundingBox                      # not a plain rectangle: its box
+        ext = sorted((bb.maxPoint.x - bb.minPoint.x, bb.maxPoint.y - bb.minPoint.y, bb.maxPoint.z - bb.minPoint.z),
+                     reverse=True)
+        return ext[0] * 10, ext[1] * 10
+    for cls in (adsk.fusion.BRepEdge, adsk.fusion.SketchLine):
+        x = cls.cast(ent)
+        if x:
+            return x.length * 10, None
+    return None
+
+
+def upright(ent):
+    """True when a picked edge / sketch line stands (mostly) along Z (Fusion's up), False when it lies flat,
+    None when it can not tell."""
+    try:
+        sl = adsk.fusion.SketchLine.cast(ent)
+        g = sl.worldGeometry if sl else adsk.core.Line3D.cast(adsk.fusion.BRepEdge.cast(ent).geometry)
+        d = g.startPoint.vectorTo(g.endPoint)
+        d.normalize()
+        return abs(d.z) > 0.9 if abs(d.z) > 0.9 or abs(d.z) < 0.1 else None
+    except Exception:
+        return None
+
+
+# ---- Multiple: the grid table in the dialog ----
+gen = 0             # table rebuild count: every input id must be new (a cleared table may still hold the old ids)
+cell_ids = {}       # (row, column) -> (tick id, width id, height id) of the table now in the dialog
+cell_obj = {}       # id -> the input object (in case itemById does not look inside a table)
+last_cell = (1, 1)  # the drawer edited last: Pick from model fills it
+grid_touched = False    # a cell was typed in (or loaded): leave it; untouched cells follow the single Width / Height
+gtab_obj = [None]
+
+
+def _gi(inputs, iid):
+    """itemById, also for the inputs inside the grid table."""
+    x = inputs.itemById(iid)
+    return x if x is not None else cell_obj.get(iid)
+
+
+def grid_value_ids():
+    return tuple(i for r in sorted(cell_ids) for i in cell_ids[r][1:3])
+
+
+def grid_table(ch):
+    try:
+        t = ch.addTableCommandInput('gtab', 'Drawers', 1 + GRID_MAX[1], '1:2:2:2:2')
+        try:
+            t.tablePresentationStyle = adsk.core.TablePresentationStyles.itemBorderTablePresentationStyle
+        except Exception:
+            pass
+        _tip(t)
+        gtab_obj[0] = t
+    except Exception:
+        gtab_obj[0] = None
+        nm.log('drawer grid table:\n' + traceback.format_exc())
+
+
+def _table(inputs):
+    t = inputs.itemById('gtab')
+    return t if t is not None else gtab_obj[0]
+
+
+def grid_rebuild(inputs, cells):
+    """(Re)fill the table: a header row, then per drawer row a tick row, a Name row, a W row and an H row."""
+    global gen
+    t = _table(inputs)
+    if t is None:
+        cell_ids.clear()                    # no table: the ids of an earlier dialog must not be read
+        cell_obj.clear()
+        return
+    try:
+        t.clear()
+    except Exception:
+        try:
+            while t.rowCount:
+                t.deleteRow(0)
+        except Exception:
+            pass
+    gen += 1
+    cell_ids.clear()
+    cell_obj.clear()
+    ci = t.commandInputs
+    ins = inch(inputs)
+    nr, nc = len(cells), len(cells[0])
+
+    def label(row, col, txt):
+        x = ci.addTextBoxCommandInput('g%d_t%d_%d' % (gen, row, col), '', txt, 1, True)
+        t.addCommandInput(x, row, col)
+        return x
+    for c in range(1, nc + 1):
+        label(0, c, '<b>%d</b>' % c if nc > 1 else '')
+    cell_obj['hdr'] = label(0, 0, '')    # 'Face', 'False front', 'Space' or 'Box': what W / H are (show sets it)
+    row = 1
+    for r, line in enumerate(cells, 1):
+        label(row, 0, '<b>Row %d</b>' % r if nr > 1 else '<b>Make</b>')
+        label(row + 1, 0, 'Name')
+        label(row + 2, 0, 'W')
+        label(row + 3, 0, 'H')
+        for c, (on, W, H, _n) in enumerate(line, 1):
+            ids = tuple('g%d_%s%d_%d' % (gen, k, r, c) for k in ('on', 'w', 'h', 'n'))
+            b = ci.addBoolValueInput(ids[0], '', True, '', bool(on))
+            b.tooltip = 'Drawer %d.%d: ticked = make it, unticked = leave this space empty.' % (r, c)
+            t.addCommandInput(b, row, c)
+            cell_obj[ids[0]] = b
+            n = ci.addStringValueInput(ids[3], '', cell_name(cells, r, c))
+            n.tooltip = 'Drawer %d.%d: its name (component, parts, engraving). Left as it comes: from its place.' % (r, c)
+            n.isEnabled = bool(on)
+            t.addCommandInput(n, row + 1, c)
+            cell_obj[ids[3]] = n
+            for k, e, j in (('width', W, 1), ('height', H, 2)):
+                v = ci.addValueInput(ids[j], '', 'in' if ins else 'mm', VI(e))
+                v.tooltip = 'Drawer %d.%d %s (sums, 17", 17" - 6 mm or a parameter name work).' % (r, c, k)
+                if not on:
+                    v.isEnabled = False
+                t.addCommandInput(v, row + 1 + j, c)
+                cell_obj[ids[j]] = v
+            cell_ids[(r, c)] = ids
+        row += 4
+    try:
+        t.maximumVisibleRows = min(row, 13)
+    except Exception:
+        pass
+
+
+def grid_read(inputs):
+    """The table as grid cells [ticked, width, height], rows top first."""
+    if not cell_ids:
+        return []
+    nr = max(r for r, c in cell_ids)
+    nc = max(c for r, c in cell_ids)
+    out = []
+    for r in range(1, nr + 1):
+        line = []
+        for c in range(1, nc + 1):
+            if (r, c) not in cell_ids:          # a half-built table (a cell refused its value): grid_cells fills it
+                line.append([])
+                continue
+            on, w, h, n = cell_ids[(r, c)]
+            name = _gi(inputs, n).value.strip()
+            if name == auto_name(r, c, nr, nc):
+                name = ''                           # from its place: follows when rows / columns change
+            line.append([bool(_gi(inputs, on).value), dexpr(inputs, w), dexpr(inputs, h), name])
+        out.append(line)
+    return out
+
+
+def grid_cell_event(inputs, iid):
+    """A grid cell changed: remember it for Pick, grey out W / H of an unticked drawer. True if it was one."""
+    global last_cell, grid_touched
+    m = GID.match(iid)
+    if not m or int(iid[1:iid.index('_')]) != gen:
+        return bool(m)
+    r, c = int(m.group(2)), int(m.group(3))
+    last_cell = (r, c)
+    grid_touched = True
+    if m.group(1) == 'on':
+        on = bool(_gi(inputs, iid).value)
+        for j in (1, 2, 3):
+            x = _gi(inputs, cell_ids[(r, c)][j])
+            if x.isEnabled != on:
+                x.isEnabled = on
+    return True
+
+
+def grid_resize(inputs):
+    """Rows / Side by side changed, or Multiple / the size mode: rebuild the table, keeping what was typed."""
+    o = read(inputs)
+    if not grid_touched:
+        o['grid'] = []                      # nothing typed yet: every drawer starts at the single Width / Height
+    grid_rebuild(inputs, grid_cells(o))
+    to_units(inputs, grid_value_ids(), {})
+
+
+PICKS = ('pick',)
+last_pick = ''      # the field the last edge pick filled (an edge lying flat goes to the other one next)
+
+
+def on_pick(inputs, pk):
+    """Puts a picked size into Width / Height: a face fills both; a standing edge (along Z) is the height; an edge
+    lying flat is the width, the next flat one the height (a face drawn lying down). Numbers only: the build makes
+    them parameters. The pick stays highlighted, so you see what was measured."""
+    global note, last_pick, grid_touched
+    it = lambda k: _gi(inputs, k)
+    sel = it(pk)
+    if sel.selectionCount < 1:
+        return
+    r = picked_size(sel.selection(0).entity)
+    ins = inch(inputs)
+    kw, kh, who = 'mw', 'mh', ''
+    if it('multi').value and it('size').selectedItem.index != 1 and last_cell in cell_ids:
+        kw, kh = cell_ids[last_cell][1:3]
+        who = 'drawer %d.%d ' % last_cell
+        grid_touched = True
+    if r is None:
+        note = 'Pick a flat face, a straight edge or a sketch line.'
+    elif r[1] is not None:
+        it(kw).expression, it(kh).expression = fmt(round(r[0], 2), ins), fmt(round(r[1], 2), ins)
+        note = 'Picked face for %s%g x %g mm.' % (who, round(r[0], 2), round(r[1], 2))
+    else:
+        up = upright(sel.selection(0).entity)
+        k = kh if up or (up is not True and last_pick == kw) else kw
+        last_pick = '' if k == kh else kw
+        it(k).expression = fmt(round(r[0], 2), ins)
+        note = 'Picked %g mm for %s%s.%s' % (round(r[0], 2), who, 'Width' if k == kw else 'Height',
+                                           ' Pick again for the Height.' if k == kw else '')
+
+
+def fit_minus(inputs):
+    """Box outside minus slides: box width / height / depth from the face size, the slide gap and length."""
+    global note
+    it = inputs.itemById
+    try:
+        v = {k: emm(inputs, k) for k in MINUS_KEYS + ('sg', 'sl')}
+    except Exception:
+        return
+    face = it('front').selectedItem.index == 2
+    tt = emm(inputs, 'et') if face else 0
+    less = emm(inputs, 'eb') if face else 0
+    w, h = v['mw'] - 2 * v['sg'], v['mh'] - less
+    L = emm(inputs, 'bl') if it('obl').value else v['sl']
+    for k, x in (('w', w), ('h', h), ('d', L + tt)):
+        if abs(it(k).value * 10 - x) > 1e-6:
+            it(k).expression = fmt(x, inch(inputs))
+    if not note:
+        note = '%s %g x %g -> box: %g - 2 x %g = %g mm wide (%.4g in), %s mm high.' % (
+            SIZE_WORD[it('front').selectedItem.index].capitalize(), round(v['mw'], 2), round(v['mh'], 2),
+            round(v['mw'], 2), round(v['sg'], 2), round(w, 2), w / 25.4,
+            ('%g - %g = %g' % (round(v['mh'], 2), round(less, 2), round(h, 2))) if less else '%g' % round(h, 2))
 
 
 def fit(inputs, pick_length=False):
     """Opening mode: box width / height / depth from the opening (and the longest slide that fits)."""
     global note
     it = inputs.itemById
+    if it('multi').value and it('size').selectedItem.index != 1:
+        try:
+            o = read(inputs)
+            rows, rh, W, H = grid_mm(o)
+            cells = grid_cells(o)
+            g = 'Grid %g x %g mm overall (%.4g x %.4g in). %s' % (round(W, 2), round(H, 2), W / 25.4, H / 25.4, '; '.join(
+                ', '.join('%s %g x %g' % (cell_name(cells, r, c), round(x[1], 1), round(x[2], 1)) if x[0]
+                          else '%s empty' % cell_name(cells, r, c) for c, x in enumerate(row, 1))
+                for r, row in enumerate(rows, 1)))
+            g += ' (boxes, W x H)'
+            note = '%s %s' % (note, g) if note else g
+        except Exception:
+            pass
+    if it('size').selectedItem.index == MINUS:
+        fit_minus(inputs)
+        return
     if it('size').selectedItem.index != 1:
         return
     sp = SLIDES[it('slide').selectedItem.index]
@@ -1348,19 +2336,25 @@ def fit(inputs, pick_length=False):
             it('sl').expression = fmt(fits[-1], inch(inputs))
             mm['sl'] = fits[-1]
     hh = mm['oh'] - mm['ot'] - mm['ob']
-    if it('nd').value > 1:
+    ww = mm['ow'] - 2 * mm['sg']
+    o = {'nd': it('nd').value, 'oh': dexpr(inputs, 'oh'), 'ow': dexpr(inputs, 'ow'), 'pt': dexpr(inputs, 'pt'),
+         'heights': it('heights').selectedItem.index, 'step': dexpr(inputs, 'step'), 'cols': it('cols').value}
+    cols = bank_cols(o)
+    if it('nd').value > 1 or max(cols) > 1:
         try:
-            o = {'nd': it('nd').value, 'oh': dexpr(inputs, 'oh'), 'heights': it('heights').selectedItem.index,
-                 'step': dexpr(inputs, 'step')}
             hs = [x - mm['ot'] - mm['ob'] for x in bank_slots(o)]
             hh = hs[0]
-            note = 'Drawer boxes, top to bottom: %s mm high (Height shows the top one).' % ', '.join(
-                '%g' % round(x, 1) for x in hs)
+            ws = [col_width(o, c) - 2 * mm['sg'] for c in cols]
+            ww = ws[0]
+            note = 'Drawer boxes, top to bottom: %s (Width / Height show the top row).' % ', '.join(
+                ('%g high' % round(h, 1)) if c == 1 else '%d x %g wide, %g high' % (c, round(w, 1), round(h, 1))
+                for h, w, c in zip(hs, ws, cols))
         except Exception:
             pass
     face = it('front').selectedItem.index == 2          # overall depth: face + sides (the sides = the slide)
     tt = um.evaluateExpression(dexpr(inputs, 'et'), 'mm') * 10 if face else 0
-    for k, v in (('w', mm['ow'] - 2 * mm['sg']), ('h', hh), ('d', mm['sl'] + tt)):
+    L = um.evaluateExpression(dexpr(inputs, 'bl'), 'mm') * 10 if it('obl').value else mm['sl']
+    for k, v in (('w', ww), ('h', hh), ('d', L + tt)):
         if abs(it(k).value * 10 - v) > 1e-6:
             it(k).expression = fmt(v, inch(inputs))
 
@@ -1371,22 +2365,29 @@ def apply(inputs, o):
     for k in DROPDOWNS:
         it(k).listItems.item(int(o[k])).isSelected = True
     it('vstock').listItems.item(vstock_index(o['vt'])).isSelected = True
+    set_bit(it, o)
     it('name').value = o['name']
     for k in VALUE_KEYS:
         it(k).expression = o[k]
     it('div_fb').value, it('div_lr').value = int(o['div_fb']), int(o['div_lr'])
-    for k in ('top', 'flat', 'marks', 'esame'):
-        it(k).value = bool(o[k])
+    for k in ('top', 'flat', 'marks', 'esame', 'divs', 'obl'):
+        it(k).value = bool(o.get(k))
     if o['ff']:                                   # a preset from before 0.9.0
         it('front').listItems.item(1).isSelected = True
     it('efrac').value = float(o['efrac'])
     it('nd').value = int(o['nd'])
-    it('g_div').isExpanded = bool(o['div_fb'] or o['div_lr'])
+    it('cols').value = str(o.get('cols') or '1')
+    global grid_touched
+    it('multi').value = bool(o.get('multi'))
+    it('grows').value, it('gcols').value = int(o.get('grows', 1)), int(o.get('gcols', 2))
+    grid_touched = bool(o.get('grid'))
+    grid_rebuild(inputs, grid_cells(o))
+    it('g_div').isExpanded = any(div_counts(o))
     it('g_pull').isExpanded = bool(o['pull'])
     it('g_ff').isExpanded = bool(o['ff'] or int(o['front']))
     it('g_open').isExpanded = bool(o['size'])
     memo.clear()
-    to_units(inputs, VALUE_KEYS, memo)            # a preset saved in the other units
+    to_units(inputs, VALUE_KEYS + grid_value_ids(), memo)            # a preset saved in the other units
     fit(inputs)
 
 
@@ -1435,53 +2436,100 @@ def preset_event(inputs, iid):
     return False
 
 
+def _vis(inp, on):
+    """Show / hide only when it changes: every change redraws the dialog and moves the typing cursor to the front."""
+    on = bool(on)
+    if inp.isVisible != on:
+        inp.isVisible = on
+
+
+def _text(inp, html):
+    """Set a text box only when the text changes (same reason as _vis)."""
+    if inp.formattedText != html:
+        inp.formattedText = html
+
+
 def show(inputs):
     it = inputs.itemById
-    opening = it('size').selectedItem.index == 1
-    for k in OPENING_KEYS + ('slide', 'nd'):
-        it(k).isVisible = opening
-    real = opening and not SLIDES[it('slide').selectedItem.index].get('none')
+    mode = it('size').selectedItem.index
+    opening, minus = mode == 1, mode == MINUS
+    slid = opening or minus
+    for k in ('ow', 'oh', 'od', 'ot', 'ob', 'nd', 'cols'):
+        _vis(it(k), opening)
+    for k in ('slide', 'sg', 'sl', 'obl'):
+        _vis(it(k), slid)
+    _vis(it('bl'), slid and it('obl').value)
+    _vis(it('multi'), not opening)
+    grid = it('multi').value and not opening
+    _vis(it('name'), not grid)              # Multiple: each drawer has its own name in the table
+    for k in ('grows', 'gcols', 'cgap'):
+        _vis(it(k), grid)
+    if _table(inputs) is not None:
+        _vis(_table(inputs), grid)
+    for k in ('mw', 'mh'):
+        _vis(it(k), minus and not grid)     # Multiple: each drawer's own W / H in the table
+    for k in PICKS:
+        _vis(it(k), minus or grid)
+    real = slid and not SLIDES[it('slide').selectedItem.index].get('none')
     for k in ('marks', 'spos', 'sh', 'sback'):
-        it(k).isVisible = real
-    bank = opening and it('nd').value > 1
-    it('heights').isVisible = bank
-    it('step').isVisible = bank and it('heights').selectedItem.index == 1
-    it('sline').isVisible = real and it('spos').selectedItem.index == 1
+        _vis(it(k), real)
+    across = max(bank_cols({'nd': it('nd').value, 'cols': it('cols').value})) > 1
+    rows = opening and it('nd').value > 1
+    _vis(it('heights'), rows)
+    _vis(it('step'), rows and it('heights').selectedItem.index == 1)
+    _vis(it('pt'), opening and across)
+    bank = rows or (opening and across)
+    _vis(it('sline'), real and it('spos').selectedItem.index == 1)
+    for k in ('w', 'h'):
+        _vis(it(k), not minus and not grid)  # minus slides: Width / Height above are the size; Multiple: the table
     for k in ('w', 'd', 'h'):
-        it(k).isEnabled = not opening          # follow the opening
+        if it(k).isEnabled == slid:            # follow the opening / the face size (change only: keeps the cursor)
+            it(k).isEnabled = not slid
     groove = it('bottom').selectedItem.index == 1
     for k in ('gd', 'gh'):
-        it(k).isVisible = groove
-    div = it('div_fb').value > 0 or it('div_lr').value > 0
+        _vis(it(k), groove)
+    for k in ('div_fb', 'div_lr'):
+        _vis(it(k), it('divs').value)
+    div = it('divs').value and (it('div_fb').value > 0 or it('div_lr').value > 0)
     for k in ('vstock', 'vt', 'vd', 'vdrop'):
-        it(k).isVisible = div
-    it('relief').isVisible = it('joints').selectedItem.index == 0 or div    # dividers half-lap with it too
-    it('fr').isVisible = it('joints').selectedItem.index == 0
+        _vis(it(k), div)
+    _vis(it('relief'), it('joints').selectedItem.index == 0 or div)  # dividers half-lap with it too
+    _vis(it('fr'), it('joints').selectedItem.index == 0)
+    bp = it('bitpick')
+    _vis(it('bit_custom'), bool(bp.selectedItem) and bp.selectedItem.index > 0)
     pull = it('pull').selectedItem.index
     for k in ('pw', 'pd'):
-        it(k).isVisible = pull == 1
+        _vis(it(k), pull == 1)
     for k in ('hl', 'hh', 'pz'):
-        it(k).isVisible = pull == 2
+        _vis(it(k), pull == 2)
     for k in ('uw', 'uh', 'ur', 'ue'):
-        it(k).isVisible = pull == 3
+        _vis(it(k), pull == 3)
     front = it('front').selectedItem.index
     ff, face = front == 1, front == 2
+    _vis(it('g_ff'), front > 0)             # plain box: nothing to set for the front
+    word = SIZE_WORD[front]
+    hdr = cell_obj.get('hdr')
+    if hdr is not None:
+        _text(hdr, '<b>%s</b>' % (word.capitalize() if minus else 'Box'))
     for k in ('ft', 'fs', 'ftop', 'fb', 'holes', 'hd'):
-        it(k).isVisible = ff
-    it('rev').isVisible = (ff or face) and bank
-    it('hd').isVisible = ff and it('holes').selectedItem.index > 0
+        _vis(it(k), ff)
+    _vis(it('rev'), (ff or face) and bank)
+    _vis(it('hd'), ff and it('holes').selectedItem.index > 0)
     joints = it('joints').selectedItem.index == 0
-    it('ejoint').isVisible = face and joints
-    it('et').isVisible = face
-    it('efrac').isVisible = face and joints and it('ejoint').selectedItem.index == 0
+    _vis(it('ejoint'), face and joints)
+    _vis(it('et'), face)
+    _vis(it('efrac'), face and joints and it('ejoint').selectedItem.index == 0)
     same = it('esame').value
-    it('esame').isVisible = it('es').isVisible = face and not opening
-    it('etop').isVisible = it('eb').isVisible = face and not opening and not same
-    it('epos').isVisible = face and opening
+    _on = face and mode == 0
+    _vis(it('esame'), _on)
+    _vis(it('es'), _on)
+    _vis(it('etop'), face and mode == 0 and not same)
+    _vis(it('eb'), face and (minus or (mode == 0 and not same)))  # minus mode: the face = the picked size
+    _vis(it('epos'), face and opening)
     pos = it('epos').selectedItem.index
     for k, p in (('em', 0), ('eov', 1), ('ect', 2), ('efo', 2)):
-        it(k).isVisible = face and opening and pos == p
-    it('eh').isVisible = it('engrave').value
+        _vis(it(k), face and opening and pos == p)
+    _vis(it('eh'), it('engrave').value)
 
 
 def read(inputs):
@@ -1493,13 +2541,21 @@ def read(inputs):
         o[k] = dexpr(inputs, k)
     o['div_fb'], o['div_lr'] = it('div_fb').value, it('div_lr').value
     o['nd'] = it('nd').value
+    o['cols'] = it('cols').value.strip() or '1'
+    o['multi'] = bool(it('multi').value)
+    o['grows'], o['gcols'] = it('grows').value, it('gcols').value
+    o['grid'] = grid_read(inputs)
+    o['single_name'] = o['name']
+    if o['multi'] and o['size'] != 1:
+        o['name'] = GRID_NAME
     o['fr'] = round(it('fr').value, 2)
-    for k in ('top', 'flat', 'marks', 'esame', 'engrave'):
+    for k in ('top', 'flat', 'marks', 'esame', 'engrave', 'divs', 'obl'):
         o[k] = it(k).value
     o['ff'] = o['front'] == 1
     o['efrac'] = round(it('efrac').value, 2)
     o['units'] = 1 if inch(inputs) else 0
     o['slide_id'] = SLIDES[o['slide']]['id']
+    o['bit'], o['bitname'], o['bitnom'] = bit_choice(it)
     return o
 
 
@@ -1522,21 +2578,95 @@ def add_err(inputs):
     """A red line at the top saying why OK is greyed out (the full message is at the bottom)."""
     e = inputs.addTextBoxCommandInput('err', '', '', 2, True)
     e.isFullWidth = True
-    e.isVisible = False
+    _vis(e, False)
+
+
+# which field each problem is about: (words in the message, field ids; the first one shown is used)
+FIX_FIELDS = [
+    (r'^Router bit: Bit diameter|^Router bit: type', ('bit_custom', 'bitpick')),
+    (r'^Router bit', ('bit_custom', 'bitpick')),
+    (r'^Glue gap', ('jg',)),
+    (r'^Gap between', ('cgap',)),
+    (r'^Multiple|^Drawer \d+\.\d+|^Two drawers', ('multi',)),
+    (r'^Opening width', ('ow',)), (r'^Opening height|drawers do not fit', ('oh', 'nd')),
+    (r'^Opening depth|longer than the opening is deep|inset face needs', ('od',)),
+    (r'shorter than the slides', ('bl', 'sl')),
+    (r'^Slide length|^These slides come in|^The slides \(', ('sl',)),
+    (r'^Face below the box', ('eb',)),
+    (r'^Gaps above and below', ('ot',)),
+    (r'^These slides need|^The slide gap', ('sg',)),
+    (r'^Leave at least', ('ob',)),
+    (r'^Dividers would be less', ('vdrop',)), (r'^Dividers need', ('vt',)),
+    (r'^Box would be less than 20', ('oh', 'h')),
+    (r'^Slide height|too low for a', ('sh',)), (r'^Slide line', ('sline',)), (r'^Slide setback', ('sback',)),
+    (r'^Width and depth', ('w', 'mw', 'ow')),
+    (r'^Groove depth', ('gd',)), (r'^Groove up', ('gh',)), (r'^Bottom too thick|^Bottom thickness', ('bt',)),
+    (r'^Dado depth', ('vd',)),
+    (r'^Finger pull depth', ('pd',)), (r'^Finger pull is wider', ('pw',)),
+    (r'^Hand hole: the height', ('hh',)), (r'^Hand hole is longer', ('hl',)), (r'^Hand hole', ('pz',)),
+    (r'needs an open box', ('pull', 'top')),
+    (r'^Notch pull: the corner', ('ur',)), (r'^Notch pull: the top edge', ('ue',)),
+    (r'^Notch pull goes down', ('uh',)), (r'^Notch pull', ('uw',)),
+    (r'^False front', ('ft',)), (r'^Face thickness', ('et',)), (r'inset gap must', ('em',)),
+    (r'face would be smaller', ('sg', 'es', 'eb', 'ot')), (r'^Slot depth', ('ejoint',)),
+    (r'^Partition', ('pt',)), (r'reveal can be at most|^Reveal', ('rev',)), (r'^Taller by', ('step',)),
+    (r'^Row \d+: \d+ across', ('cols',)),
+    (r'^Width ', ('mw', 'w')), (r'^Height ', ('mh', 'h')), (r'^Depth ', ('d',)), (r'^Board thickness', ('t',)),
+]
+_fixed = ['']        # the problem whose group was last opened (opened once, so it can be folded again)
+
+
+def fix_field(inputs, msg):
+    """The dialog field a problem is about (shown ones first), or None."""
+    for pat, ids in FIX_FIELDS:
+        if re.search(pat, msg):
+            found = [x for x in (inputs.itemById(k) for k in ids) if x]
+            return next((x for x in found if x.isVisible), found[0] if found else None)
+    return None
+
+
+def fix_where(inp):
+    """'Box > Height' (the group, then the field) for the red line."""
+    try:
+        g = inp.parentCommandInput
+        return ('%s &rsaquo; %s' % (g.name, inp.name)) if g else inp.name
+    except Exception:
+        return inp.name
 
 
 def show_err(inputs, bad):
     e = inputs.itemById('err')
-    if e:
-        e.formattedText = '<span style="color:#ff6b6b"><b>OK is off:</b> %s</span>' % bad[0] if bad else ''
-        e.isVisible = bool(bad)
+    if not e:
+        return
+    html = ''
+    if bad:
+        html = '<span style="color:#ff6b6b"><b>OK is off:</b> %s' % bad[0]
+        inp = fix_field(inputs, bad[0])
+        if inp:
+            html += '<br><b>Fix:</b> %s' % fix_where(inp)
+            try:
+                g = inp.parentCommandInput
+                if g and _fixed[0] != bad[0] and not g.isExpanded:
+                    g.isExpanded = True          # open its group once, so the field is in sight
+            except Exception:
+                pass
+        if len(bad) > 1:
+            html += '<br>(%d more at the bottom)' % (len(bad) - 1)
+        html += '</span>'
+    _fixed[0] = bad[0] if bad else ''
+    _text(e, html)
+    _vis(e, bad)
 
 
 class Changed(adsk.core.InputChangedEventHandler):
     def notify(self, args):
         global note, applying
         try:
-            inputs = args.input.parentCommand.commandInputs   # args.inputs is only the group for grouped inputs
+            try:
+                pc = (args.input.parentCommand,)
+            except Exception:
+                pc = ()
+            inputs = _full(args, pc)[1]         # args.inputs is only the group / table for grouped inputs
             if applying:
                 return
             if preset_event(inputs, args.input.id):
@@ -1544,15 +2674,30 @@ class Changed(adsk.core.InputChangedEventHandler):
                 return
             note = ''
             iid = args.input.id
+            typing[0] = args.input.objectType in (adsk.core.ValueCommandInput.classType(),
+                                                  adsk.core.StringValueCommandInput.classType())
             if iid == 'units':
                 applying = True
                 try:
-                    to_units(inputs, VALUE_KEYS, memo)
+                    to_units(inputs, VALUE_KEYS + grid_value_ids(), memo)
                 finally:
                     applying = False
                 show(inputs)
                 return
             ins = inch(inputs)
+            cell = grid_cell_event(inputs, iid)
+            if iid in ('grows', 'gcols') or (iid in ('multi', 'size', 'mw', 'mh', 'w', 'h') and not grid_touched):
+                applying = True
+                try:
+                    grid_resize(inputs)
+                finally:
+                    applying = False
+            if iid in PICKS:
+                applying = True
+                try:
+                    on_pick(inputs, iid)
+                finally:
+                    applying = False
             if iid == 'slide':
                 sp = SLIDES[args.input.selectedItem.index]
                 if sp['gap']:
@@ -1581,8 +2726,14 @@ class Changed(adsk.core.InputChangedEventHandler):
                     old, new = (plain, facev) if face_on else (facev, plain)
                     if all(abs(a - b) < SNAP for a, b in zip(now, old)):     # only when not typed by hand
                         ot.expression, ob.expression = fmt(new[0], ins), fmt(new[1], ins)
-            if iid in OPENING_KEYS + ('size', 'slide', 'nd', 'heights', 'step', 'front', 't', 'et'):
+            if cell or iid in OPENING_KEYS + MINUS_KEYS + PICKS + (
+                    'size', 'slide', 'nd', 'cols', 'pt', 'heights', 'step', 'front', 't', 'et', 'eb', 'obl', 'bl',
+                    'multi', 'grows', 'gcols', 'cgap', 'w', 'h', 'esame', 'es', 'etop', 'fs', 'ftop', 'fb'):
                 fit(inputs, pick_length=iid in ('od', 'slide', 'size'))
+            if iid == 'bitpick':                 # a tool: its library size, ready to overwrite with the caliper reading
+                k = args.input.selectedItem.index if args.input.selectedItem else 0
+                if 1 <= k <= len(_tools):
+                    inputs.itemById('bit_custom').expression = fmt(_tools[k - 1][0] * 10, ins)
             if args.input.id == 'bottom':        # groove: a thin panel; fingers: the board thickness
                 um = nm.design().unitsManager
                 bt, t = inputs.itemById('bt'), inputs.itemById('t')
@@ -1604,20 +2755,145 @@ class Changed(adsk.core.InputChangedEventHandler):
             nm.log('drawer dialog:\n' + traceback.format_exc())
 
 
-class Validate(adsk.core.ValidateInputsEventHandler):
+typing = [False]    # the last change was a key in a size / text box
+pending = {}        # message lines waiting for the typing to stop
+QUIET = 1.5         # seconds without a key before the message lines follow
+MSG_EVENT = 'nmjDrawerMsg'
+
+
+dlg = [None]        # the open dialog's full input collection (add_inputs sets it): the last fallback for _full
+seen_errs = set()   # dialog errors already in nmj_log.txt (once each per dialog: Validate runs on every key)
+READ_FAIL = 'read'  # show_msgs: reading the dialog failed (not a typed value)
+
+
+def _full(args, cmds=()):
+    """(command, full input collection) of the dialog an event came from. Validate's args.inputs can be only the
+    group / table collection of the input that changed: read() then misses 'msg', 'name', ... and fails."""
+    found = list(cmds)
+    for get in (lambda: args.firingEvent.sender, lambda: args.inputs.command,
+                lambda: args.inputs.item(0).parentCommand):
+        try:
+            c = get()
+            if c is not None:
+                found.append(c)
+        except Exception:
+            pass
+    tries = []
+    for c in found:
+        try:
+            tries.append((c, c.commandInputs))
+        except Exception:
+            pass
+    tries += [(None, dlg[0]), (None, getattr(args, 'inputs', None))]
+    for c, ins in tries:
+        try:
+            if ins is not None and ins.itemById('msg') is not None:
+                return (c if c is not None else (found[0] if found else None)), ins
+        except Exception:
+            pass
+    return (found[0] if found else None), getattr(args, 'inputs', None)
+
+
+def log_once(what):
+    """The traceback in nmj_log.txt, once per distinct error (the raising line + the exception type)."""
+    try:
+        import sys
+        et, ev, tb = sys.exc_info()
+        while tb is not None and tb.tb_next is not None:
+            tb = tb.tb_next
+        key = (what, et.__name__ if et else '', tb.tb_frame.f_code.co_filename if tb else '', tb.tb_lineno if tb else 0)
+        if key in seen_errs or len(seen_errs) > 50:
+            return
+        seen_errs.add(key)
+        nm.log('drawer dialog: %s:\n%s' % (what, traceback.format_exc()))
+    except Exception:
+        pass
+
+
+def show_msgs(inputs, bad, invalid=False):
+    if invalid == READ_FAIL:
+        _text(inputs.itemById('msg'), 'Something went wrong reading the dialog (see nmj_log.txt).')
+        show_err(inputs, ['something went wrong reading the dialog (see nmj_log.txt).'])
+    elif invalid:
+        _text(inputs.itemById('msg'), 'A value is not a valid size (use e.g. 450 mm).')
+        show_err(inputs, ['a value is not a valid size (use e.g. 450 mm or 17.75 in).'])
+    else:
+        _text(inputs.itemById('msg'), '<br>'.join(bad + ([note] if note else [])))
+        show_err(inputs, bad)
+
+
+def later(cmd, bad, invalid, inputs=None):
+    """While typing: keep the message lines for QUIET seconds after the last key (every new text redraws the
+    dialog and puts the cursor in front of the number). cmd: the dialog's command (its inputs are taken when the
+    lines are shown); inputs: the full collection, used when there is no command."""
+    import threading
+    pending['msg'] = (cmd, bad, invalid, inputs)
+    t = pending.get('timer')
+    if t:
+        t.cancel()
+    def fire():
+        try:
+            nm.app.fireCustomEvent(MSG_EVENT, '')
+        except Exception:
+            pending['fail'] = traceback.format_exc()
+    t = threading.Timer(QUIET, fire)
+    t.daemon = True
+    pending['timer'] = t
+    t.start()
+
+
+class MsgLater(adsk.core.CustomEventHandler):
     def notify(self, args):
         try:
-            bad = check(read(args.inputs))
-            args.areInputsValid = not bad
-            args.inputs.itemById('msg').formattedText = '<br>'.join(bad + ([note] if note else []))
-            show_err(args.inputs, bad)
+            x = pending.pop('msg', None)
+            if x:
+                ins = x[3] if len(x) > 3 else None
+                if x[0] is not None:
+                    try:
+                        c = x[0].commandInputs           # the command's inputs: still the open dialog
+                        if c is not None and c.itemById('msg') is not None:
+                            ins = c
+                    except Exception:
+                        pass
+                show_msgs(ins, x[1], x[2])
+                if not pending.get('logged'):
+                    pending['logged'] = True
+                    nm.log('drawer dialog: message lines follow after typing (custom event works)')
         except Exception:
-            args.areInputsValid = False
+            nm.log('drawer dialog: message lines after typing failed:\n' + traceback.format_exc())
+
+
+class Validate(adsk.core.ValidateInputsEventHandler):
+    def notify(self, args):
+        cmd, inputs = None, getattr(args, 'inputs', None)
+        try:
+            cmd, inputs = _full(args)        # args.inputs alone can be just the table / group that changed
+        except Exception:
+            log_once('validate: dialog inputs not found')
+        bad, invalid = None, False
+        try:
+            o = read(inputs)
+        except Exception:
+            o, invalid = None, READ_FAIL
+            log_once('reading the dialog failed (OK greyed)')
+        if o is not None:
             try:
-                args.inputs.itemById('msg').formattedText = 'A value is not a valid size (use e.g. 450 mm).'
-                show_err(args.inputs, ['a value is not a valid size (use e.g. 450 mm or 17.75 in).'])
+                bad = check(o)
             except Exception:
-                pass
+                invalid = True                   # a size that is not a size (typed "abc"): Fusion cannot work it out
+                log_once('check failed (OK greyed: shown as "not a valid size")')
+        args.areInputsValid = not bad and not invalid
+        try:
+            if pending.get('fail'):
+                nm.log('drawer dialog: message event not fired:\n' + pending.pop('fail'))
+                pending.pop('ok', None)                  # show them at once from now on
+            if typing[0] and pending.get('ok'):
+                later(cmd, bad, invalid, inputs)
+            else:
+                pending.pop('msg', None)
+                show_msgs(inputs, bad, invalid)
+        except Exception:
+            log_once('message lines not shown')
 
 
 class Execute(adsk.core.CommandEventHandler):
@@ -1670,6 +2946,18 @@ def register(mod):
     panel = nm.ui.allToolbarPanels.itemById(PANEL_ID)
     if panel and not panel.controls.itemById(CMD_ID):
         panel.controls.addCommand(c)
+    try:                                    # message lines after typing stops (no event = they follow every key)
+        try:
+            nm.app.unregisterCustomEvent(MSG_EVENT)
+        except Exception:
+            pass
+        ev = nm.app.registerCustomEvent(MSG_EVENT)
+        h = MsgLater()
+        ev.add(h)
+        nm.handlers.append(h)
+        pending['ok'] = True
+    except Exception:
+        nm.log('drawer message event:\n' + traceback.format_exc())
 
 
 def unregister(mod):
@@ -1680,3 +2968,11 @@ def unregister(mod):
     d = ui.commandDefinitions.itemById(CMD_ID)
     if d:
         d.deleteMe()
+    try:
+        t = pending.pop('timer', None)
+        if t:
+            t.cancel()
+        pending.pop('ok', None)
+        mod.app.unregisterCustomEvent(MSG_EVENT)
+    except Exception:
+        pass

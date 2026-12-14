@@ -33,6 +33,7 @@ DEFAULTS = {
     'bit': 'nmj_bit', 'bitname': '', 'bitnom': '',   # the router bit: back groove, tab joints, its drawers
     'jg': '0.2 mm',               # glue gap per side: tab joints, back groove, its drawers
     'engrave': False,             # 0.10.0: part names on the drawer boards (the carcass comes later)
+    'eout': False, 'ticks': True, # 2 Dec 2026: its drawers' names outside / slide line ticks (NM Drawer)
     'sections': [dict(SECTION) for _ in range(MAX_SECTIONS)],
 }
 COMMENTS = {
@@ -145,7 +146,8 @@ def drawer_opts(o, k, P=None, g=None):
     names = [i for i, s in enumerate(secs) if s['kind'] == 0]
     name = o['name'] + (' drawer' if len(names) == 1 else ' S%d drawer' % (k + 1))
     d.update(size=1, nd=int(sct['nd']), cols='1', heights=int(sct['heights']), step=sct['step'], slide=int(sct['slide']), slide_id=sp['id'],
-             name=name, ow=ow, oh=oh, od=od, sl=num(sl), top=False, flat=o['flat'], engrave=bool(o.get('engrave')), joints=int(o['joints']), fr=float(o.get('fr', 2.0)),
+             name=name, ow=ow, oh=oh, od=od, sl=num(sl), top=False, flat=o['flat'], engrave=bool(o.get('engrave')),
+             eout=bool(o.get('eout')), ticks=bool(o.get('ticks')), joints=int(o['joints']), fr=float(o.get('fr', 2.0)),
              ff=not face, front=2 if face else 1, ft=e('{ft}') if P else o['ft'], rev=rev,
              fs='%s - %s / 2' % (t, rev),
              ftop='%s - %s / 2' % (t if k == 0 else '%s / 2' % t, rev),
@@ -532,8 +534,15 @@ TIPS = {
     'ns': 'How many sections, stacked top to bottom. A fixed shelf (tabbed into the sides) separates them.',
     'flat': 'Also make flat copies of every board (carcass and drawers), laid side by side for CAM.',
     'engrave': 'Puts each drawer board\'s name (e.g. KITCHEN S1 DRAWER L SIDE) on its inside face in 1/4 in '
-               'single-stroke capitals for one V-bit pass in CAM (Trace / Engrave, e.g. 60 deg 0.5 mm deep). '
+               'single-stroke capitals for one V-bit pass in CAM (Trace / Engrave, e.g. 60 deg 0.75 mm deep). '
                'The carcass boards do not get names yet.',
+    'eout': 'Drawer names on the OUTSIDE faces, so Lay Flat puts those boards outside face up and the slide line '
+            'grooves face up, with a line along each for the names\' V-bit pass (the box front only behind a false '
+            'front). Only drawers with finger joints, the bottom '
+            'Between the 4 walls and no dividers (their preset); the others keep their names inside.',
+    'ticks': 'Short ticks on the slide line on the inside of each drawer side, near both ends, cut with the name '
+             'V-bit pass: square them over to the outside (that groove lies face down in Lay Flat). Not made on '
+             'drawers whose names + slide marks are outside.',
 }
 SEC_TIPS = {
     'k': 'What goes in this section.',
@@ -654,6 +663,8 @@ def add_inputs(inputs, o):
         _tip(c.addIntegerSpinnerCommandInput('nsh%d' % i, 'Shelves', 0, 10, 1, int(s['nsh'])), tip('nsh'))
         _tip(c.addBoolValueInput('adj%d' % i, 'Adjustable', True, '', bool(s['adj'])), tip('adj'))
     _tip(inputs.addBoolValueInput('engrave', 'Engrave part names', True, '', bool(o.get('engrave'))))
+    _tip(inputs.addBoolValueInput('eout', 'Names + slide marks outside', True, '', bool(o.get('eout'))))
+    _tip(inputs.addBoolValueInput('ticks', 'Slide line ticks inside', True, '', bool(o.get('ticks'))))
     _tip(inputs.addBoolValueInput('flat', 'Lay flat', True, '', o['flat']))
     inputs.addTextBoxCommandInput('msg', '', '', 4, True)
     drw().to_units(inputs, unit_ids(), memo)
@@ -668,6 +679,7 @@ def read(inputs):
     for k in VALUE_KEYS:
         o[k] = drw().dexpr(inputs, k)
     o['ns'], o['flat'], o['engrave'] = it('ns').value, it('flat').value, it('engrave').value
+    o['eout'], o['ticks'] = it('eout').value, it('ticks').value
     o['fr'] = round(it('fr').value, 2)
     o['units'] = 1 if drw().inch(inputs) else 0
     o['rails'] = it('rails').value
@@ -702,6 +714,7 @@ def show(inputs):
     _on = it('joints').selectedItem.index == 0
     _vis(it('relief'), _on)
     _vis(it('fr'), _on)
+    _vis(it('eout'), it('engrave').value and _on)       # finger joints only (NM Drawer: outside_why)
     false_fronts = it('dfront').selectedItem.index == 1
     fp = 2 if false_fronts else it('fpos').selectedItem.index
     it('fpos').isEnabled = not false_fronts            # separate false fronts: full overlay only

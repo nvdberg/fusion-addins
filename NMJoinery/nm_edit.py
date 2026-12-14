@@ -9,26 +9,28 @@ values, the user parameters and the components that were made. Double-click it a
 - anything else (joints, layout, number of drawers, sections, ...) -> the old components and parameters are
   deleted and it is built again with the same parameter names, in the same place.
 """
-import json, os, sys, traceback
+import json, os, sys, importlib, traceback
 import adsk.core, adsk.fusion
 
 FEAT_ID = 'nmjMade'
 EDIT_ID = 'nmjMadeEdit'
+EDIT_NAME = 'Edit NM Box'      # the edit dialog's title: one definition for drawer, cabinet and small box (13 Dec)
 HERE = os.path.dirname(os.path.abspath(__file__))
-MODULES = {'drawer': 'nm_drawer', 'cabinet': 'nm_cabinet'}
-LABEL = {'drawer': 'NM Drawer', 'cabinet': 'NM Cabinet'}
+MODULES = {'drawer': 'nm_drawer', 'cabinet': 'nm_cabinet', 'smallbox': 'nm_smallbox'}
+LABEL = {'drawer': 'NM Drawer', 'cabinet': 'NM Cabinet', 'smallbox': 'NM Small Box'}
 TOL = 1e-3          # cm (0.01 mm): sizes closer than this are the same (inch values are rounded to 0.0001 in)
 nm = None
 definition = None
 
 
 def mod(kind):
-    return sys.modules[MODULES[kind]]
+    name = MODULES[kind]
+    return sys.modules.get(name) or importlib.import_module(name)
 
 
 def builder(kind, o):
     M = mod(kind)
-    if kind == 'cabinet':
+    if kind != 'drawer':                 # cabinet, small box
         return M.build
     return M.build_bank if M.is_bank(o) else M.build
 
@@ -113,7 +115,7 @@ def made(kind, o, clear=True):
     params = [up.item(i).name for i in range(up.count) if up.item(i).name not in p0]
     try:
         main = (next((x for x in occs if x.component.name == o['name']), None)
-                or next((x for x in occs if not x.component.name.startswith('Flat ')), occs[0]))
+                or next((x for x in occs if not __import__('nm_engrave').is_flat_comp(x.component)), occs[0]))
         feats = main.component.features
         cfi = feats.customFeatures.createInput(definition)
         bf = feats.baseFeatures.add()
@@ -181,6 +183,8 @@ def current(rec):
             o[k] = e
     if 'jg' not in o:
         o['jg'] = 'nmj_gap'        # made before the Glue gap field (2 Dec 2026): it followed nmj_gap, show it as built
+    if 'ticks' not in o:
+        o['ticks'] = False         # made before the slide line ticks (2 Dec 2026): it has none, keep it so
     if True:                       # drawer and cabinet
         if 'bit' not in o:         # made before the Router bit field (2 Dec 2026): it was drawn for nmj_bit
             o['bit'], o['bitname'], o['bitnom'] = 'nmj_bit', '', ''
@@ -193,6 +197,8 @@ def current(rec):
                 moved = True
             if moved:              # Change Parameters gave it another size: that is no longer the tool picked
                 o['bit'], o['bitname'], o['bitnom'] = p.expression, '', ''
+    if hasattr(M, 'back'):         # small box: one dialog field for several parameters
+        o = M.back(o, lambda k: now(pre + k))
     if rec['kind'] == 'drawer' and o.get('multi') and hasattr(M, 'grid_back'):
         o = M.grid_back(o, lambda k: now(pre + k))     # Multiple: each drawer's W / H parameter
     if rec['kind'] == 'cabinet':
@@ -202,6 +208,33 @@ def current(rec):
             if e is not None:
                 o['sections'][i]['sh'] = e
     return o
+
+
+# drawer: they move the slide line groove's ends (with slides the box length is {sl} / {bl} (+ {et}), never 'd')
+LINE_KEYS = ('sl', 'bl', 't', 'bit', 'sback', 'et')
+CAB_LINE_KEYS = ('ft', 'bit')       # cabinet: its drawers' faces / bit (d, t, back: the inside depth, rebuilt anyway)
+
+
+def line_moves(kind, M, new, diff):
+    """True when a change moves the ends of a drawer's slide line groove while it has its "<board> slide line" wire
+    (names outside). That wire has a fixed length, so a size-only change would leave it too long or too short
+    (past the groove, over the fingers, off the board): the drawer is built again instead."""
+    D = mod('drawer')
+    if kind == 'drawer':
+        o = dict(D.DEFAULTS, **new)
+        return bool(set(diff) & set(LINE_KEYS)) and D.outside_names(o) and D.has_slides(o) and bool(o['marks'])
+    if not (set(diff) & set(CAB_LINE_KEYS)) or not (new.get('engrave') and new.get('eout')):
+        return False
+    try:
+        for k, sc in enumerate(M.sections(new)):
+            if sc['kind'] == 0:
+                d = M.drawer_opts(new, k)
+                if D.outside_names(d) and D.has_slides(d) and d['marks']:
+                    return True
+        return False
+    except Exception:
+        nm.log('edit: slide line check:\n' + traceback.format_exc())
+        return True                             # not sure: build again
 
 
 def size_changes(rec, old, new):
@@ -219,9 +252,13 @@ def size_changes(rec, old, new):
             return isinstance(a, str) and isinstance(b, str) and abs(mm(a) - mm(b)) < TOL
         except Exception:
             return False
+    if hasattr(M, 'size_changes'):              # small box: its own field -> parameter map
+        return M.size_changes(rec, old, new, direct, same)
     dflt = M.DEFAULTS                           # an item made before a setting existed had its default
     diff = [k for k in set(old) | set(new) if not k.startswith('_') and k != 'units'
             and not same(old.get(k, dflt.get(k)), new.get(k, dflt.get(k)))]
+    if line_moves(kind, M, new, diff):
+        return None                             # the slide line wire would no longer match its groove
     out = []
     if kind == 'drawer':
         same_t = lambda o: abs(mm(o['bt']) - mm(o['t'])) < TOL
@@ -426,7 +463,7 @@ def apply(cf, new):
             except Exception:
                 for p, e in ch:
                     p.expression = e
-        if rec['kind'] == 'drawer':
+        if rec['kind'] in ('drawer', 'smallbox'):
             bit_comments(rec, new)
         cf.customNamedValues.addOrSetValue('opts', json.dumps(new))
         return 'sizes'
@@ -469,7 +506,21 @@ class EditCreated(adsk.core.CommandCreatedEventHandler):
             M = mod(kind)
             cmd = args.command
             cmd.isExecutedWhenPreEmpted = False      # starting another command = Cancel, not OK (an auto-OK mid-build crashed Fusion)
-            cmd.setDialogInitialSize(380, 680)
+            if hasattr(M, 'DIALOG_SIZE'):            # small box: wider, so the labels fit
+                cmd.setDialogInitialSize(*M.DIALOG_SIZE)
+                cmd.setDialogMinimumSize(*M.DIALOG_MIN)
+            else:
+                cmd.setDialogInitialSize(380, 680)
+            # the title per kind: CommandDefinition.name is read / write (API docs); whether a dialog already being
+            # created picks it up is not documented, so it goes back to the generic name when the dialog closes
+            # (Destroy): if Fusion only reads it at the next open, the title stays the generic one, never wrong.
+            try:
+                cmd.parentCommandDefinition.name = 'Edit ' + LABEL.get(kind, 'NM Box')
+            except Exception:
+                pass
+            h = EditDestroy()
+            cmd.destroy.add(h)
+            nm.handlers.append(h)
             if hasattr(M, 'note'):
                 M.note = ''
             M.add_inputs(cmd.commandInputs, M.upgrade(current(rec)))
@@ -479,6 +530,14 @@ class EditCreated(adsk.core.CommandCreatedEventHandler):
                 nm.handlers.append(h)
         except Exception:
             nm.ui.messageBox('Edit failed:\n' + traceback.format_exc())
+
+
+class EditDestroy(adsk.core.CommandEventHandler):
+    def notify(self, args):
+        try:
+            args.command.parentCommandDefinition.name = EDIT_NAME
+        except Exception:
+            pass
 
 
 class Compute(adsk.fusion.CustomFeatureEventHandler):
@@ -493,7 +552,7 @@ def register(mod_):
     old = defs.itemById(EDIT_ID)
     if old:
         old.deleteMe()
-    e = defs.addButtonDefinition(EDIT_ID, 'Edit NM Drawer / Cabinet', '', os.path.join(HERE, 'resources', 'edit'))
+    e = defs.addButtonDefinition(EDIT_ID, EDIT_NAME, '', os.path.join(HERE, 'resources', 'edit'))
     h = EditCreated()
     e.commandCreated.add(h)
     nm.handlers.append(h)

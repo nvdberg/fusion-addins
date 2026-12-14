@@ -238,11 +238,12 @@ def build(o):
         if sks:
             m.extrude(sks, CUT, m.x(z0), m.x('{t} + 1 mm'), [plate]).name = name
 
-    m.box(STRIP, '{pw} + 10 mm', '0', '{pw} + 10 mm + {sw}', '{sl}', '0', '{t}')
+    # 25 mm apart, as Lay Flat leaves round finger boards: a 1/2" bit runs round 10 mm gaps as one cut (8 Dec 2026)
+    m.box(STRIP, '{pw} + 25 mm', '0', '{pw} + 25 mm + {sw}', '{sl}', '0', '{t}')
     if holes_on:
         sk = comp.sketches.add(comp.xYConstructionPlane)
         sk.name = 'Sk ' + PEG
-        m.circle(sk, m.x('{pw} + 20 mm + {sw} + {pd} / 2'), m.x('{pd} / 2'), m.x('{pd}'))
+        m.circle(sk, m.x('{pw} + 50 mm + {sw} + {pd} / 2'), m.x('{pd} / 2'), m.x('{pd}'))
         f = m.extrude(sk, NEW, '0', m.x('{t}'))
         f.name = PEG
         f.bodies.item(0).name = PEG

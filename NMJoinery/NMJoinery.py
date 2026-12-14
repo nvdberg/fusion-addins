@@ -1930,7 +1930,12 @@ def run(context):
         if panel and not panel.controls.itemById(CREATE_ID):
             ctl = panel.controls.addCommand(c)
             ctl.isPromoted = True
-        for mname in ('nm_flat', 'nm_drawer', 'nm_cabinet', 'nm_edit', 'nm_cutlist', 'nm_trace', 'nm_sheet', 'nm_fittest'):  # own modules; a failure there must not stop NM Joint
+        for hname in ('nm_engrave', 'nmj_update', 'nm_tabs', 'nm_gcheck'):   # helper modules: reload first, or Stop/Run keeps the old one in memory
+            try:
+                importlib.reload(importlib.import_module(hname))
+            except Exception:
+                log('%s failed to reload:\n%s' % (hname, traceback.format_exc()))
+        for mname in ('nm_flat', 'nm_drawer', 'nm_smallbox', 'nm_cabinet', 'nm_edit', 'nm_cutlist', 'nm_trace', 'nm_sheet', 'nm_fittest', 'nm_clone'):  # own modules; a failure there must not stop NM Joint
             try:
                 mod = importlib.reload(importlib.import_module(mname))
                 mod.register(sys.modules[__name__])
@@ -1965,7 +1970,7 @@ def stop(context):
         nmj_update.stop_('NMJoinery')
     except Exception:
         log(traceback.format_exc())
-    for mname in ('nm_fittest', 'nm_sheet', 'nm_trace', 'nm_cutlist', 'nm_edit', 'nm_cabinet', 'nm_drawer', 'nm_flat'):
+    for mname in ('nm_clone', 'nm_fittest', 'nm_sheet', 'nm_trace', 'nm_cutlist', 'nm_edit', 'nm_cabinet', 'nm_smallbox', 'nm_drawer', 'nm_flat'):
         try:
             importlib.import_module(mname).unregister(sys.modules[__name__])
         except Exception:

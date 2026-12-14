@@ -1,5 +1,7 @@
 # NM Joinery - engraved part names (clean-room). Each board gets its name ("KITCHEN D1 L SIDE") on its inside face
-# in single-stroke capitals, for one V-bit pass (Trace or Engrave in CAM, e.g. a 60 deg V-bit 0.5 mm deep).
+# (or, for a drawer with nothing to cut inside, its outside face) in single-stroke capitals, for one V-bit pass
+# (Trace or Engrave in CAM, e.g. a 60 deg V-bit 0.75 mm deep). Short slide line ticks ("<board> tick 1") and, with the
+# names outside, a line along the slide line groove ("<board> slide line") are wires too: the same V-bit pass cuts them.
 # The letters are a wire body (lines only, no solid, nothing is cut from the board) named "<board> name":
 # - a Move feature with parameter expressions puts it on the face, so it follows every size change;
 # - NM Lay Flat copies it with its board (same turn and move), so the flat copies carry it too.
@@ -8,6 +10,9 @@ import adsk.core, adsk.fusion, re
 
 VI = adsk.core.ValueInput.createByString
 SUFFIX = ' name'                 # body name = board name + this (NM Lay Flat pairs them by it)
+TICK_RE = re.compile(r'^(.+) tick \d+$')     # slide line ticks: "Left tick 1" (front), "Left tick 2" (back)
+DUP_RE = re.compile(r'^(.*?)( \(\d+\))$')    # Fusion renames copies with the same name: 'Left (1)', 'Left name (1)'
+LINE = ' slide line'             # the line along the slide line groove (names outside): "Left slide line"
 CELL_W, CELL_H = 4.0, 6.0
 ADV = 5.6                        # glyph advance: 4 wide + 1.6 space
 MARGIN = 3.0                     # mm clear of the face edges, joints, grooves, dados and cut-outs
@@ -65,6 +70,34 @@ FONT = {
 }
 
 
+FLAT_ID = 'NMWoodworks.Flat'                 # the Lay Flat custom feature (nm_flat.FLAT_ID)
+
+
+def is_flat_comp(comp):
+    """A Lay Flat component: named "Flat ..." or holding a Lay Flat feature (renamed in the browser, 8 Dec 2026)."""
+    try:
+        if comp.name.startswith('Flat '):
+            return True
+        for cf in comp.features.customFeatures:
+            try:
+                if cf.definition and cf.definition.id == FLAT_ID:
+                    return True
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return False
+
+
+def in_flat(occ):
+    """The occurrence is a Lay Flat component or lies inside one."""
+    while occ:
+        if is_flat_comp(occ.component):
+            return True
+        occ = occ.assemblyContext
+    return False
+
+
 def clean(text):
     """Upper case, only what the font has (anything else becomes a space), single spaces."""
     t = ''.join(c if c in FONT else ' ' for c in (text or '').upper())
@@ -102,6 +135,40 @@ def labels(name, long_part, short_part):
         t = clean(t)
         if t and t not in out:
             out.append(t)
+    return out
+
+
+def board_of(wire_name):
+    """The board an engraved wire belongs to ('Left name' / 'Left tick 1' / 'Left slide line' -> 'Left'), None = not
+    one of ours. Fusion's copy number moves to the board: 'Left name (1)' -> 'Left (1)' (also 'Left (1) name')."""
+    m = DUP_RE.match(wire_name)
+    base, dup = (m.group(1), m.group(2)) if m else (wire_name, '')
+    for sfx in (SUFFIX, LINE):
+        if base.endswith(sfx) and len(base) > len(sfx):
+            return base[:-len(sfx)] + dup
+    t = TICK_RE.match(base)
+    return t.group(1) + dup if t else None
+
+
+def wire_suffix(wire_name):
+    """What an engraved wire adds to its board's name: 'Left name' -> ' name', 'Left tick 2' -> ' tick 2',
+    'Left slide line (1)' -> ' slide line'; None = not one of ours."""
+    m = DUP_RE.match(wire_name)
+    base = m.group(1) if m else wire_name
+    for sfx in (SUFFIX, LINE):
+        if base.endswith(sfx) and len(base) > len(sfx):
+            return sfx
+    t = TICK_RE.match(base)
+    return base[len(t.group(1)):] if t else None
+
+
+def wire_names(board_name, sfx):
+    """The names a board's wire can have: 'Left' + ' name' -> ['Left name']; 'Left (1)' -> ['Left (1) name',
+    'Left name (1)'] (Fusion numbers copies with the same name in one component)."""
+    out = [board_name + sfx]
+    m = DUP_RE.match(board_name)
+    if m:
+        out.append(m.group(1) + sfx + m.group(2))
     return out
 
 
@@ -198,23 +265,59 @@ def add(comp, faces, h_expr, ex, ev):
             continue
         at = {f['plane'][0]: ex(f['plane'][1]), f['r'][0]: rc, f['u'][0]: ub}
         todo.append((f['body'], text, w, at))
-    if not todo:
-        return [], missing
+    _put(comp, [(board + SUFFIX, '%s%s: %s' % (board, SUFFIX, text), w, at) for board, text, w, at in todo],
+         'Part names')
+    return [(t[0], t[1]) for t in todo], missing
+
+
+def _put(comp, items, feature):
+    """items [(body name, Move name, wire, {axis: expression})]: one base feature with the wires, a Move each."""
+    if not items:
+        return
     bf = comp.features.baseFeatures.add()
     bf.startEdit()
     try:
-        for _, _, w, _ in todo:
+        for _, _, w, _ in items:
             comp.bRepBodies.add(w, bf)
     finally:
         bf.finishEdit()
-    bf.name = 'Part names'
+    bf.name = feature
     mf = comp.features.moveFeatures
-    for i, (board, text, _, at) in enumerate(todo):
+    for i, (body, label, _, at) in enumerate(items):
         b = bf.bodies.item(i)
-        b.name = board + SUFFIX
+        b.name = body
         oc = adsk.core.ObjectCollection.create()
         oc.add(b)
         mi = mf.createInput2(oc)
         mi.defineAsTranslateXYZ(VI(at.get('x', '0 mm')), VI(at.get('y', '0 mm')), VI(at.get('z', '0 mm')), True)
-        mf.add(mi).name = '%s%s: %s' % (board, SUFFIX, text)
-    return [(t[0], t[1]) for t in todo], missing
+        mf.add(mi).name = label
+
+
+TICK_LEN, TICK_BAR = 10.0, 4.0       # mm: the line along the board, the short bar across it at its outer end
+
+
+def tick_lines(along, sign, across):
+    """One tick in mm, its outer end at the origin: [(start, end)] of 3D points. along / across = axis letters,
+    sign = which way the line runs from the end (into the board)."""
+    a, c = AXES[along], AXES[across]
+    p = lambda s, t: tuple(a[k] * s + c[k] * t for k in range(3))
+    return [(p(0, 0), p(sign * TICK_LEN, 0)), (p(0, -TICK_BAR / 2), p(0, TICK_BAR / 2))]
+
+
+def add_ticks(comp, ticks, ex, feature='Slide line ticks'):
+    """ticks [(body name, lines in mm from tick_lines / slide_line, {axis: expression})]: wires moved to their place
+    by expressions, so they follow size changes. One base feature (feature = its name)."""
+    items = []
+    for body, lines, at in ticks:
+        curves = [adsk.core.Line3D.create(adsk.core.Point3D.create(*[v / 10 for v in a]),
+                                          adsk.core.Point3D.create(*[v / 10 for v in b])) for a, b in lines]
+        w = adsk.fusion.TemporaryBRepManager.get().createWireFromCurves(curves, True)
+        w = w[0] if isinstance(w, (list, tuple)) else w
+        items.append((body, body, w, {k: ex(v) for k, v in at.items()}))
+    _put(comp, items, feature)
+
+
+def slide_line(along, length):
+    """The line along the slide line groove in mm: from the origin, length mm along the axis."""
+    a = AXES[along]
+    return [((0, 0, 0), tuple(a[k] * length for k in range(3)))]

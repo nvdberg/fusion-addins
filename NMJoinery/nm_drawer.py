@@ -107,6 +107,28 @@ def has_slides(o):
     return slide_mode(o) and not SLIDES[o['slide']].get('none')
 
 
+def outside_why(o):
+    """Why this drawer cannot have its names + slide marks on the outside ('' = it can): every board must be able to
+    lie outside face up, so nothing may be cut into an inside face."""
+    if int(o['joints']) != 0:
+        return 'it needs finger joints'
+    if int(o['bottom']) != 0:
+        return 'the bottom sits in a groove on the inside (choose Between the 4 walls)'
+    if any(div_counts(o)):
+        return 'the dividers sit in dados on the inside'
+    return ''
+
+
+def outside_names(o):
+    """Names on the outside faces: Engrave part names + the outside box ticked, and the drawer allows it."""
+    return bool(o.get('engrave') and o.get('eout')) and not outside_why(o)
+
+
+def ticks_on(o):
+    """Slide line ticks on the inside of the sides: the slide line groove is cut but lies face down in Lay Flat."""
+    return bool(o.get('ticks')) and has_slides(o) and bool(o['marks']) and not outside_names(o)
+
+
 EPOS_KEYS = {0: ('em',), 1: ('eov',), 2: ('ect', 'efo')}
 
 
@@ -188,6 +210,10 @@ DEFAULTS = {
     'epos': 0, 'em': '3.175 mm', 'eov': '9.525 mm', 'ect': '18 mm', 'efo': '1.5875 mm', 'et': '12 mm',
     # engraved part names (0.10.0): single-stroke letters on each board's inside face, 1/4 in high
     'engrave': False, 'eh': '6.35 mm',
+    # 2 Dec 2026: eout = names on the outside faces, so Lay Flat puts the outside up and the slide line grooves get
+    # cut (only a drawer with nothing to cut inside: outside_ok). ticks = short slide line ticks on the inside of
+    # the sides to transfer by hand. Drawers made before have neither (nm_edit.current: ticks off).
+    'eout': False, 'ticks': True,
 }
 DROPDOWNS = ('size', 'slide', 'spos', 'heights', 'layout', 'joints', 'relief', 'bottom', 'pull', 'holes', 'front',
              'ejoint', 'epos')
@@ -307,7 +333,107 @@ COMMENTS = {
     'em': 'inset face: gap to the opening, all round', 'eov': 'partial overlay: face laps the opening edge by this',
     'ect': 'full overlay: cabinet board thickness (the face covers it)', 'efo': 'full overlay: face this much short of the cabinet outside',
     'ep': 'face past the opening edges (negative = inside it)',
+    # lids (NM Small Box, 13 Dec 2026; NM Drawer itself never makes these)
+    'lt': 'lid thickness',
+    'lw': 'sliding lid: groove width = the lid edge that runs in it (less than the lid: the lid edges are rabbeted '
+          'on the underside)',
+    'la': 'sliding lid: wall material above the groove',
+    'lgd': 'sliding lid: groove depth into the walls',
+    'lgt': 'sliding lid: slide gap, the TOTAL play of the lid edge in its groove (half above, half below it)',
+    'lg': 'sliding lid: play per side in the groove, above and below the lid edge (half the slide gap)',
+    'lgw': 'sliding lid: groove width as cut (lid edge + 2 x play, at least the bit)',
+    'lz': 'sliding lid: groove bottom, up from the bottom edge of the walls',
+    'lzb': 'sliding lid: underside of the lid',
+    'lh': 'sliding lid: height of the lowered front (and back) wall the lid slides over',
+    'lc': 'sliding lid: corner chamfer at the stop end (clears the round groove corners the bit leaves)',
+    'lr': 'sliding lid: corner round at the stop end, the smallest radius that clears what the chamfer lc clears '
+          '(the round ends the bit leaves where the grooves stop)',
+    'lpw': 'sliding lid finger pull: slot width along the slide (its ends round, radius half this)',
+    'lpd': 'sliding lid finger pull: slot depth into the lid top',
+    'lpe': 'sliding lid finger pull: slot in from the lid end it slides out at',
+    'lpl': 'sliding lid finger pull: slot length across the lid (50 mm, less on a narrow lid)',
+    'fw': 'target finger width (the count follows each edge: an odd number of equal fingers, about this wide)',
 }
+
+
+def mm_in(x):
+    """A small length (mm) in words, mm first and inches in brackets: '0.6 mm (0.024 in)' (NM Small Box lines)."""
+    v = x / 25.4
+    i = ('%.*f' % (3 if 0 < abs(v) < 0.1 else 2, v)).rstrip('0').rstrip('.') or '0'
+    return '%s mm (%s in)' % (('%.1f' % x).rstrip('0').rstrip('.') or '0', i)
+
+
+PULL_END = 12.0     # mm: the finger pull slot starts this far in from the lid end (parameter lpe)
+# Round lid stop corners (14 Dec). Why the chamfer lc exists: where a lid groove stops inside a wall, the bit leaves
+# its end corners round (radius bit / 2, in the wall's own plane). Seen from above, from the lid corner that keeps out
+# a strip p = lgd - ge deep (the part of the lid edge inside that groove) and q = bit / 2 - ge + 0.3 mm long, either
+# way round: lc = p + q is the 45 deg cut through the far corner (p, q). A round of radius R clears the point (p, q)
+# when (R - p)^2 + (R - q)^2 >= R^2, so the smallest R = p + q + sqrt(2 p q) = lc + sqrt(2 p q) (12.45 mm for the
+# 1/4" bit and a 6 mm groove; 1.67 x lc). Both are hidden under the walls when the lid is in (they reach in 3.7 mm
+# along the diagonal, less than p both ways). A convex round: any bit cuts it.
+LID_ROUND = ('{lc} + 1 mm * sqrt(2 * max({lgd} - {ge}; 0 mm) / 1 mm * max({bit} / 2 - {ge} + 0.3 mm; 0 mm) / 1 mm)')
+
+
+def lid_round_mm(lgd, bit, ge=1.0):
+    """LID_ROUND in mm (check / tests)."""
+    p, q = max(lgd - ge, 0.0), max(bit / 2 - ge + 0.3, 0.0)
+    return p + q + math.sqrt(2 * p * q)
+
+
+def lid_pull(o):
+    """Sliding lid with a finger pull slot in its top at the pull end (NM Small Box: right / front)."""
+    return lid_kind(o) == 'slide' and bool(o.get('lpull'))
+
+
+def pull_across(o):
+    """{key} expression of the sliding lid's width across the slide (the slot length is a share of it)."""
+    return ('{d} - 2 * {t} + 2 * {lgd} - 2 * {ge}' if lid_x(o) else '{w} - 2 * {t} + 2 * {lgd} - 2 * {ge}')
+
+
+def pull_slot(o):
+    """(x0, x1, y0, y1) {key} expressions of the finger pull slot's outline in plan (its round ends inside)."""
+    if lid_x(o):              # pull end = the right end (x = w); the slot runs across in Y, centred
+        return ('{w} - {lpe} - {lpw}', '{w} - {lpe}', '{d} / 2 - {lpl} / 2', '{d} / 2 + {lpl} / 2')
+    return ('{w} / 2 - {lpl} / 2', '{w} / 2 + {lpl} / 2', '{lpe}', '{lpe} + {lpw}')    # pull end = the front (y = 0)
+
+
+def lid_kind(o):
+    """'straight' (a plain board on top, lifts off) / 'slide' (in grooves near the top of the walls) / '' (none, or
+    the finger-jointed Top board: o['top']). Only NM Small Box sets o['lid']; NM Drawer never does."""
+    k = o.get('lid') or ''
+    return k if k in ('straight', 'slide') else ''
+
+
+def lid_butt(o):
+    """Sliding lid: True = butt (in from one end, stops in the far wall's groove), False = through."""
+    return int(o.get('lslide', 0)) == 1
+
+
+def lid_x(o):
+    """Sliding lid: True = it slides along X (left / right: grooves in the front and back, the sides lowered; build
+    it with layout 1, sides between the front & back, so the front and back run the full width); False = along Y
+    (front / back: grooves in the sides, the front (and back) lowered), as before."""
+    return o.get('laxis') == 'x'
+
+
+def lid_low(o):
+    """The walls built lower for a sliding lid (it passes over them): Y: the front (through: + the back);
+    X: the right side (through: + the left). Butt: the lid stops in the far wall's groove (back / left)."""
+    if lid_kind(o) != 'slide':
+        return ()
+    if lid_x(o):
+        return ('Right',) if lid_butt(o) else ('Left', 'Right')
+    return ('Front',) if lid_butt(o) else ('Front', 'Back')
+
+
+def wall_top(o):
+    """Top of the room inside the box as a {key} expression: under the Top board, under a sliding lid, or the top
+    of the walls. The dividers stop below it."""
+    if o['top']:
+        return '{h} - {tt}'
+    if lid_kind(o) == 'slide':
+        return '{lzb}'
+    return '{h}'
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAST = os.path.join(HERE, 'nm_drawer_last.json')
@@ -393,7 +519,7 @@ def bit_problems(o):
 
 def needs_jg(o):
     """The glue gap is used: NM finger / tab joints, a grooved bottom or dividers in dados."""
-    return int(o['joints']) == 0 or int(o['bottom']) == 1 or any(div_counts(o))
+    return int(o['joints']) == 0 or int(o['bottom']) == 1 or any(div_counts(o)) or lid_kind(o) == 'slide'
 
 
 def upgrade(raw):
@@ -636,6 +762,25 @@ class Maker:
 
     def body(self, name):
         return self.comp.bRepBodies.itemByName(name)
+
+    def corner_fillet(self, body, axis, expr, name, keep=None):
+        """Round of radius {expr} on the body's straight edges along axis (0 x, 1 y, 2 z) that keep(edge) allows: the
+        rounded version of corner_chamfer (NM Small Box: the sliding lid's stop corners)."""
+        edges = adsk.core.ObjectCollection.create()
+        for e in body.edges:
+            a, b = e.startVertex.geometry, e.endVertex.geometry
+            d = [abs(b.x - a.x), abs(b.y - a.y), abs(b.z - a.z)]
+            if d[axis] > 1e-6 and sum(d) - d[axis] < 1e-6 and (keep is None or keep(e)):
+                edges.add(e)
+        ff = self.comp.features.filletFeatures
+        fi = ff.createInput()
+        try:
+            fi.edgeSetInputs.addConstantRadiusEdgeSet(edges, VI(self.x(expr)), False)
+        except AttributeError:            # older API
+            fi.addConstantRadiusEdgeSet(edges, VI(self.x(expr)), False)
+        f = ff.add(fi)
+        f.name = name
+        return f
 
     def corner_chamfer(self, body, axis, expr, name, keep=None):
         """45-degree chamfer of {expr} on the body's straight edges along axis (0 x, 1 y, 2 z): the corners of a
@@ -1102,6 +1247,58 @@ def check(o):
             out.append('Groove up: at least 3 mm, and the bottom must fit well below the top.')
     elif v['bt'] >= v['h'] - 10:
         out.append('Bottom too thick for this height.')
+    lid = lid_kind(o)
+    if lid == 'slide':        # lid thickness = the boards; play per side = the slide gap (or the glue gap), as build
+        lv = {k: um.evaluateExpression(o[k], 'mm') * 10 for k in ('lw', 'la', 'lgd')}
+        if o.get('lgt'):      # NM Small Box: the slide gap is the total play, half above and half below
+            lgt = um.evaluateExpression(o['lgt'], 'mm') * 10
+            lg = lgt / 2
+            if not 0 <= lgt <= 4:
+                out.append('Slide gap must be 0 to 4 mm (0 to 0.16 in) total: half above, half below the lid edge.')
+        else:
+            lg = um.evaluateExpression(o['lg'], 'mm') * 10 if o.get('lg') else v['jg']
+            if not 0 <= lg <= 2:
+                out.append('Slide gap must be 0 to 2 mm per side (0.3 mm = 0.6 mm total play in the groove).')
+        lgw = max(lv['lw'] + 2 * lg, bit_mm(o))
+        lzb = v['h'] - lv['la'] - lgw + lg + lv['lw'] - v['t']        # underside of the lid
+        if not (v['t'] / 3 - 0.05 <= lv['lgd'] <= v['t'] / 2 + 0.05):    # user rule: 1/3 to 1/2 of the board
+            out.append('Lid groove depth must be 1/3 to 1/2 of the board thickness (%.1f to %.1f mm), so the board '
+                       'stays strong.' % (v['t'] / 3, v['t'] / 2))
+        if not (0 < lv['lw'] <= v['t'] + 1e-6):
+            out.append('Lid groove width must be more than 0 and at most the lid thickness (%g mm).' % v['t'])
+        if lv['la'] < 3:
+            out.append('Material above the lid groove must be at least 3 mm, or the top edge breaks off.')
+        zb = v['bt'] if o['bottom'] == 0 else v['gh'] + v['bt']
+        if lzb - lg < zb + 10:
+            out.append('The sliding lid sits too low for this height: a taller box, a narrower groove or less '
+                       'material above the groove.')
+        if lid_butt(o) and o.get('lround'):
+            R = lid_round_mm(lv['lgd'], bit_mm(o))
+            across = (v['d'] if lid_x(o) else v['w']) - 2 * v['t'] + 2 * lv['lgd'] - 2
+            if 2 * R > across - 2:
+                out.append('Round lid corners: radius %s does not fit a %s wide lid. Untick Round lid corners (a '
+                           'chamfer instead), or a wider box.' % (mm_in(R), mm_in(across)))
+        if lid_pull(o):       # the slot is in the lid top; Lay Flat lays that face up, so it needs a one-sided lid
+            pw, bit = um.evaluateExpression(o['lpw'], 'mm') * 10, bit_mm(o)
+            across = (v['d'] if lid_x(o) else v['w']) - 2 * v['t'] + 2 * lv['lgd'] - 2
+            pl = min(50.0, max(0.4 * across, across - 40))              # as the parameter lpl
+            if lid_x(o):
+                along = v['w'] - ((v['t'] - lv['lgd'] + 1) if lid_butt(o) else 0)
+            else:
+                along = v['d'] - ((v['t'] - lv['lgd'] + 1) if lid_butt(o) else 0)
+            if lv['lw'] < v['t'] - 1e-6:
+                out.append('Finger pull: with a lid groove narrower than the lid, the finger pull would face the '
+                           'spoilboard (Lay Flat lays the lid\'s underside rabbets up). Make Lid groove the lid '
+                           'thickness, %s, or untick Finger pull.' % mm_in(v['t']))
+            elif pw < bit + 1 - 1e-6:
+                out.append('Finger pull width must be at least the bit + 1 mm = %g mm (%.2f in), so the bit cuts its '
+                           'round ends.' % (round(bit + 1, 2), (bit + 1) / 25.4))
+            elif pl < pw + 2:
+                out.append('Finger pull: the lid is too narrow for a %s wide pull, it would be only %s long. A '
+                           'narrower pull, or untick Finger pull.' % (mm_in(pw), mm_in(pl)))
+            elif PULL_END + pw > along / 2:
+                out.append('Finger pull: a %s wide pull %g mm in from the end takes more than half the lid, which is '
+                           '%s long. A narrower pull, or untick Finger pull.' % (mm_in(pw), PULL_END, mm_in(along)))
     if any(div_counts(o)):
         if not (v['t'] / 3 - 0.05 <= v['vd'] <= v['t'] / 2 + 0.05):     # user rule: 1/3 to 1/2 of the board
             out.append('Dado depth must be 1/3 to 1/2 of the board thickness (%.1f to %.1f mm), so the board '
@@ -1110,6 +1307,8 @@ def check(o):
             out.append('Dividers need a thickness.')
         zb = v['bt'] if o['bottom'] == 0 else v['gh'] + v['bt']
         zt = v['h'] - ((v['bt'] if o['bottom'] == 0 else v['t']) if o['top'] else 0) - v['vdrop']
+        if lid == 'slide':
+            zt = lzb - v['vdrop']                           # under the sliding lid
         if zt - zb < 20:
             out.append('Dividers would be less than 20 mm high: make Lower smaller or the box higher.')
     if o['pull'] == 1 and not (0 < v['pd'] <= v['pw'] / 2):
@@ -1335,15 +1534,18 @@ def build_bank(o):
 
 
 def engrave(o, m, comp, face, nfb, nlr):
-    """Each board's name on its inside face (nm_engrave). Every face: the axis it lies on, its reading direction r
-    and up u (r = u x the normal into the box, so it reads from inside), the clear area and the cut-outs in it."""
+    """Each board's name on its inside face (nm_engrave), or on its outside face (outside_names). Every face: the
+    axis it lies on, its reading direction r and up u (r = the way you look x u, so it reads from where you stand),
+    the clear area and the cut-outs in it."""
     import nm_engrave as ne
+    out = outside_names(o)
     name = o['name']
     yf = '{et}' if face else '{t}'
     zfloor = '{bt}' if o['bottom'] == 0 else '{gh} + {bt} + {gg}'      # above the bottom's tabs / groove
-    ztop = '{h} - {tt}' if o['top'] else '{h}'
+    lid = lid_kind(o)
+    ztop = '{h} - {tt}' if o['top'] else '{lh}' if lid == 'slide' else '{h}'     # walls: below the lid groove
     zb = '{bt}' if o['bottom'] == 0 else '{gh} + {bt}'
-    zt = '%s - {vdrop}' % ztop
+    zt = '%s - {vdrop}' % wall_top(o)
     mid = '(%s + %s) / 2' % (zb, zt)
     dx = [('{vx%d} - {vw} / 2' % i, '{vx%d} + {vw} / 2' % i) for i in range(1, nfb + 1)]   # dados / laps
     dy = [('{vy%d} - {vw} / 2' % i, '{vy%d} + {vw} / 2' % i) for i in range(1, nlr + 1)]
@@ -1365,9 +1567,12 @@ def engrave(o, m, comp, face, nfb, nlr):
                 holes.append(('%s - {hd} / 2' % x, '%s + {hd} / 2' % x, '%s - {hd} / 2' % z, '%s + {hd} / 2' % z))
     full = lambda spans: [(a, b, None, None) for a, b in spans]
     walls_u = (zfloor, ztop)
+    tk = [(a, b, '(%s) - %g mm' % (z, ne.TICK_BAR / 2), '(%s) + %g mm' % (z, ne.TICK_BAR / 2))
+          for a, b, z in tick_spans(o, face)] if ticks_on(o) else []        # the slide line ticks on the sides
     faces = [
-        ('Left', ('L SIDE', 'L'), ('x', '{t}'), ('y', 1), ('z', 1), (yf, '{d} - {t}'), walls_u, full(dy)),
-        ('Right', ('R SIDE', 'R'), ('x', '{w} - {t}'), ('y', -1), ('z', 1), (yf, '{d} - {t}'), walls_u, full(dy)),
+        ('Left', ('L SIDE', 'L'), ('x', '{t}'), ('y', 1), ('z', 1), (yf, '{d} - {t}'), walls_u, full(dy) + tk),
+        ('Right', ('R SIDE', 'R'), ('x', '{w} - {t}'), ('y', -1), ('z', 1), (yf, '{d} - {t}'), walls_u,
+         full(dy) + tk),
         ('Front', ('FACE' if face else 'FRONT', 'F'), ('y', yf), ('x', -1), ('z', 1), ('{t}', '{w} - {t}'), walls_u,
          full(dx) + front_cut + holes),
         ('Back', ('BACK', 'BK'), ('y', '{d} - {t}'), ('x', 1), ('z', 1), ('{t}', '{w} - {t}'), walls_u, full(dx)),
@@ -1376,15 +1581,45 @@ def engrave(o, m, comp, face, nfb, nlr):
          + [(None, None, a, b) for a, b in (('{vy%d} - {vt} / 2' % i, '{vy%d} + {vt} / 2' % i)
                                              for i in range(1, nlr + 1))]),
     ]
-    if o['top']:
+    # the lid's name (NM Small Box, 14 Dec): only with o['lidname'] (NM Drawer's Top board: always, as before), and
+    # never on a sliding lid with a finger pull. No name = no name side for Lay Flat: it lays a lid inside face up
+    # (rabbets up), a lid with a finger pull top up (attribute FACEUP)
+    lid_named = o.get('lidname', True) and not lid_pull(o)
+    if o['top'] and lid_named:
         faces.append(('Top', ('TOP', 'TOP'), ('z', '{h} - {tt}'), ('x', -1), ('y', 1), ('{t}', '{w} - {t}'),
                       (yf, '{d} - {t}'), []))
+    if lid == 'straight' and lid_named:      # its underside, inside the walls' outline
+        faces.append(('Lid', ('LID', 'LID'), ('z', '{h}'), ('x', -1), ('y', 1), ('{t}', '{w} - {t}'),
+                      ('{t}', '{d} - {t}'), []))
+    elif lid == 'slide' and lid_named and lid_x(o):    # the underside of its middle, clear of the edge rabbets
+        faces.append(('Lid', ('LID', 'LID'), ('z', '{lzb}'), ('x', -1), ('y', 1),
+                      ('{t} + {ge}' if lid_butt(o) else '0 mm', '{w}'), ('{t} + {ge}', '{d} - {t} - {ge}'), []))
+    elif lid == 'slide' and lid_named:
+        faces.append(('Lid', ('LID', 'LID'), ('z', '{lzb}'), ('x', -1), ('y', 1), ('{t} + {ge}', '{w} - {t} - {ge}'),
+                      ('0 mm', '{d} - {t} - {ge}' if lid_butt(o) else '{d}'), []))
     for i in range(1, nfb + 1):      # F-B dividers: notched from the top where the L-R ones cross
         faces.append(('Divider F-B %d' % i, ('DIV FB%d' % i, 'FB%d' % i), ('x', '{vx%d} + {vt} / 2' % i), ('y', 1),
                       ('z', 1), (yf, '{d} - {t}'), (zb, zt), [(a, b, mid, zt) for a, b in dy]))
     for i in range(1, nlr + 1):      # L-R dividers: notched from below where the F-B ones cross
         faces.append(('Divider L-R %d' % i, ('DIV LR%d' % i, 'LR%d' % i), ('y', '{vy%d} - {vt} / 2' % i), ('x', 1),
                       ('z', 1), ('{t}', '{w} - {t}'), (zb, zt), [(a, b, zb, mid) for a, b in dx]))
+    if out:
+        # outside faces, read from outside: r flips. No dados / groove there (outside_ok); the slide line groove
+        # runs along both sides, so that band is out. The box front only behind a false front (never on a face
+        # you see); a face keeps its name inside, the false front on its back, as before.
+        mark = [(None, None, '{sline} - {sh} / 2 - {smw} / 2', '{sline} - {sh} / 2 + {smw} / 2')] \
+            if has_slides(o) and o['marks'] else []
+        swap = {
+            'Left': (('x', '0 mm'), ('y', -1), mark),
+            'Right': (('x', '{w}'), ('y', 1), mark),
+            'Back': (('y', '{d}'), ('x', -1), []),
+            'Bottom': (('z', '0 mm'), ('x', -1), []),         # the underside (bottom between the 4 walls)
+            'Top': (('z', '{h}'), ('x', 1), []),
+        }
+        if o['ff']:
+            swap['Front'] = (('y', '0 mm'), ('x', 1), front_cut + holes)
+        faces = [(n, parts, *swap[n][:2], u, rr, ur, swap[n][2]) if n in swap else (n, parts, pl, r, u, rr, ur, ob)
+                 for n, parts, pl, r, u, rr, ur, ob in faces]
     if o['ff']:                      # its back, against the box front
         faces.append(('False front', ('FALSE FRONT', 'FF'), ('y', '0 mm'), ('x', -1), ('z', 1),
                       ('-{fs}', '{w} + %s' % ('{ffr}' if o.get('ffr') else '{fs}')), ('-{fb}', '{h} + {ftop}'),
@@ -1393,17 +1628,232 @@ def engrave(o, m, comp, face, nfb, nlr):
     todo = [dict(body=n, labels=ne.labels(name, *parts), plane=pl, r=r, u=u, rr=rr, ur=ur, obst=ob)
             for n, parts, pl, r, u, rr, ur, ob in faces if n in have]
     placed, missing = ne.add(comp, todo, o.get('eh') or ne.DEFAULT_H, m.x, lambda e: m.ev(e) * 10)
-    out = 'Part names on the inside faces (%s letters, for one V-bit pass: Trace / Engrave): %s' % (
-        o.get('eh') or ne.DEFAULT_H, ', '.join(t for _, t in placed) or 'none')
+    txt = 'Part names on the %s faces (%s letters, for one V-bit pass: Trace / Engrave): %s' % (
+        'outside' if out else 'inside', o.get('eh') or ne.DEFAULT_H, ', '.join(t for _, t in placed) or 'none')
+    if out:
+        txt += '. Lay Flat puts those boards outside face up'
+        if has_slides(o) and o['marks']:
+            try:
+                n = slide_lines(o, m, comp, face)
+                txt += (', so the slide line grooves face up: a %g mm line on each ("Left / Right slide line") is cut '
+                        'with the names\' V-bit pass (NM Name Trace), the 1 mm groove is narrower than the end mills. '
+                        'It marks the groove\'s centre line: a 60 deg V-bit 0.75 mm deep leaves a line about 0.87 mm '
+                        'wide, not the full 1 mm groove' % round(n, 1))
+            except Exception:
+                nm.log('slide line wires failed:\n' + traceback.format_exc())
+                txt += ', so the slide line grooves face up (the line for the V-bit failed, see nmj_log.txt)'
+        if not o['ff']:
+            txt += '; the box front keeps its name inside (its outside is the face you see)'
+    elif o.get('eout'):
+        txt += '. Names + slide marks outside: off, %s' % outside_why(o)
     if missing:
-        out += '. No room for: %s' % ', '.join(missing)
+        txt += '. No room for: %s' % ', '.join(missing)
+    return txt
+
+
+def groove_y(o, face, cm):
+    """The slide line groove's front and back ends (y expressions). It stops one bit width short of the front / back
+    boards, so it never crosses a finger, slot or dogbone. cm(option key) = that option's value in cm."""
+    clear = '{t} + {bit}'
+    if face:
+        y0 = '{et} + {sback}'                        # the sides start behind the face; nothing crosses them there
+    else:
+        y0 = clear if cm('t') + bit_mm(o) / 10 >= cm('sback') else '{sback}'
+    return y0, '{d} - (%s)' % clear
+
+
+def slide_lines(o, m, comp, face):
+    """Names outside: a line along the slide line groove's centre on the outside of both sides ("Left slide line"),
+    as long as the groove. The groove (1 mm) is narrower than any end mill, so the names' V-bit pass (NM Name Trace)
+    marks it along this line (0.75 mm deep with a 60 deg bit: about 0.87 mm wide, a centre mark, not the full groove).
+    A wire like the names: Lay Flat takes it with its side. Its length is fixed: a change that moves the groove ends
+    rebuilds the drawer (nm_edit.size_changes). Returns the length in mm."""
+    import nm_engrave as ne
+    y0, y1 = groove_y(o, face, lambda k: m.ev(m.x('{%s}' % k)))
+    length = round((m.ev(m.x(y1)) - m.ev(m.x(y0))) * 10, 3)
+    z = '{sline} - {sh} / 2'                  # the groove's centre line
+    ne.add_ticks(comp, [(side + ne.LINE, ne.slide_line('y', length), {'x': x, 'y': y0, 'z': z})
+                        for side, x in (('Left', '0 mm'), ('Right', '{w}'))], m.x, 'Slide line (V-bit)')
+    return length
+
+
+def tick_spans(o, face):
+    """The slide line ticks on each side: [(y0, y1, z)] expressions, front tick first. 1/2 in in from each end of
+    the side, or just past the finger joint + one bit width where 1/2 in lands in it (the dogbones)."""
+    ye = '{et}' if face else '0 mm'           # front end of the side (with a face: where it meets the face)
+    yf = '{et}' if face else '{t}'            # inside of the front board: the joint ends there
+    a = 'max(%s + 12.7 mm; %s + {bit})' % (ye, yf)
+    b = 'min({d} - 12.7 mm; {d} - {t} - {bit})'
+    z = '{sline} - {sh} / 2'                  # the slide's centre line = the groove on the outside
+    return [(a, '%s + %g mm' % (a, 10.0), z), ('%s - %g mm' % (b, 10.0), b, z)]
+
+
+def slide_ticks(o, m, comp, face, nlr):
+    """Short ticks on the slide line on the inside of both sides, near each end: the groove on the outside lies face
+    down in Lay Flat and is not cut, so you square these over to the outside before glue-up. Wires like the names
+    ("Left tick 1"), so the name trace (V-bit) cuts them. Returns the summary line."""
+    import nm_engrave as ne
+    (fa, _, z), (_, bb, _) = tick_spans(o, face)
+    mm = lambda e: m.ev(m.x(e)) * 10
+    dados = [(mm('{vy%d} - {vw} / 2' % i), mm('{vy%d} + {vw} / 2' % i)) for i in range(1, nlr + 1)]
+    ends = (('front', fa, 1, mm(fa), mm('%s + %g mm' % (fa, ne.TICK_LEN))),
+            ('back', bb, -1, mm('%s - %g mm' % (bb, ne.TICK_LEN)), mm(bb)))
+    todo, notes = [], []
+    for k, (end, y, sign, y0, y1) in enumerate(ends, 1):
+        if any(d0 - ne.MARGIN < y1 and y0 < d1 + ne.MARGIN for d0, d1 in dados):
+            notes.append('no %s tick (a divider dado is there)' % end)
+            continue
+        for side, x in (('Left', '{t}'), ('Right', '{w} - {t}')):
+            todo.append(('%s tick %d' % (side, k), ne.tick_lines('y', sign, 'z'), {'x': x, 'y': y, 'z': z}))
+    if todo:
+        ne.add_ticks(comp, todo, m.x)
+    at = [round(ends[0][3] - mm('{et}' if face else '0 mm'), 1), round(mm('{d}') - ends[1][4], 1)]
+    moved = '' if at == [12.7, 12.7] else ' (1/2 in is in the finger joint + bit clearance there)'
+    return ('Slide line ticks on the inside of both sides, %g mm from the front end and %g mm from the back end%s: '
+            'square them over to the outside (the groove there lies face down in Lay Flat)%s' % (
+                at[0], at[1], moved, '; ' + ', '.join(notes) if notes else ''))
+
+
+def lid_boards(o, m, up, pre, rabbet, sides):
+    """The lid of a Small Box (lid_kind): a body 'Lid' in its closed place, plus for a sliding lid the grooves in the
+    walls (lid_low: built lowered to {lh}). Returns the result lines.
+    Straight: a plain board the box's outside size on top of the walls ({h} to {h} + {lt}), no joint.
+    Sliding: grooves {lgw} wide ({lw} + 2 x {lg} play, at least the bit), {lgd} deep, {la} below the top of the walls;
+    along Y (lid_x False): through = in both sides, open at the front and back; butt = in both sides and the back, open
+    at the front. Along X: the same in the front and back walls, butt stopping in the left side (open at the right). The lid
+    edge (thickness {lw}) rests {lg} above the groove bottom, its edges stop {ge} short of the groove bottoms (sideways
+    play, as the bottom panel). {lw} < {lt}: the edges are rabbeted on the UNDERSIDE (tongue flush with the lid top), so
+    the rabbets face the inside: Lay Flat puts that face up and the CNC cuts them from above; the thick middle hangs
+    below the groove, so the lowered walls ({lh} = lid underside - {lg}) let it slide over them. Butt: the two corners
+    at the stop end chamfered {lc} (the bit leaves the groove's corners round), as the grooved bottom's corners."""
+    v = lambda k: up.itemByName(pre + k).value * 10
+    if lid_kind(o) == 'straight':
+        m.box('Lid', '0', '0', '{w}', '{d}', '{h}', '{h} + {lt}')
+        return ['Lid: a plain %g mm board on top of the walls (lifts off), %g x %g mm; the box is %g mm high with it'
+                % (round(v('lt'), 2), round(v('w'), 2), round(v('d'), 2), round(v('h') + v('lt'), 2))]
+    butt, along_x = lid_butt(o), lid_x(o)
+    if along_x:               # grooves in the front and back (+ the left side: butt); the lid stops at the left
+        x0, x1 = ('{t} - {lgd} + {ge}' if butt else '0', '{w}')
+        y0, y1 = '{t} - {lgd} + {ge}', '{d} - {t} + {lgd} - {ge}'
+        m.box('Lid groove', '{t} - {lgd}' if butt else '-1 mm', '{t} - {lgd}', '{w} + 1 mm', '{d} - {t} + {lgd}',
+              '{lz}', '{lz} + {lgw}', CUT, sides(*(('Front', 'Back', 'Left') if butt else ('Front', 'Back'))))
+    else:                     # grooves in the sides (+ the back: butt); the lid stops at the back
+        x0, x1 = '{t} - {lgd} + {ge}', '{w} - {t} + {lgd} - {ge}'
+        y0, y1 = '0', '{d} - {t} + {lgd} - {ge}' if butt else '{d}'
+        m.box('Lid groove', '{t} - {lgd}', '-1 mm', '{w} - {t} + {lgd}', '{d} - {t} + {lgd}' if butt else '{d} + 1 mm',
+              '{lz}', '{lz} + {lgw}', CUT, sides(*(('Left', 'Right', 'Back') if butt else ('Left', 'Right'))))
+    lid = m.box('Lid', x0, y0, x1, y1, '{lzb}', '{lzb} + {lt}')
+    if butt:                  # before the rabbets: the corner edge is still one straight edge through the board
+        X0, X1, Y0, Y1 = [m.ev(m.x(e)) for e in (x0, x1, y0, y1)]
+        if along_x:           # the two corners at the stop end (x = X0)
+            at = lambda q: abs(q.x - X0) < 1e-5 and min(abs(q.y - Y0), abs(q.y - Y1)) < 1e-5
+        else:                 # the two back corners (y = Y1)
+            at = lambda q: abs(q.y - Y1) < 1e-5 and min(abs(q.x - X0), abs(q.x - X1)) < 1e-5
+        keep = lambda e: at(e.startVertex.geometry) and at(e.endVertex.geometry)
+        if o.get('lround'):   # a round instead of the chamfer, clearing the same (LID_ROUND)
+            m.corner_fillet(lid, 2, '{lr}', 'Lid stop corners', keep=keep)
+        else:
+            m.corner_chamfer(lid, 2, '{lc}', 'Lid stop corners', keep=keep)
+    if rabbet:                # underside rabbets: the lid edge = the groove width
+        z0, z1 = '{lzb} - 1 mm', '{lzb} + {lt} - {lw}'
+        parts = sides('Lid')
+        if along_x:
+            m.box('Lid rabbet front', '-1 mm', '{t} - {lgd} - 1 mm', '{w} + 1 mm', '{t} + {ge}', z0, z1, CUT, parts)
+            m.box('Lid rabbet back', '-1 mm', '{d} - {t} - {ge}', '{w} + 1 mm', '{d} - {t} + {lgd} + 1 mm', z0, z1, CUT,
+                  parts)
+            if butt:
+                m.box('Lid rabbet left', '-1 mm', '{t} - {lgd} - 1 mm', '{t} + {ge}', '{d} - {t} + {lgd} + 1 mm',
+                      z0, z1, CUT, parts)
+        else:
+            m.box('Lid rabbet left', '{t} - {lgd} - 1 mm', '-1 mm', '{t} + {ge}', '{d} + 1 mm', z0, z1, CUT, parts)
+            m.box('Lid rabbet right', '{w} - {t} - {ge}', '-1 mm', '{w} - {t} + {lgd} + 1 mm', '{d} + 1 mm', z0, z1, CUT,
+                  parts)
+            if butt:
+                m.box('Lid rabbet back', '{t} - {lgd} - 1 mm', '{d} - {t} - {ge}', '{w} - {t} + {lgd} + 1 mm',
+                      '{d} + 1 mm', z0, z1, CUT, parts)
+    pull = []
+    if lid_pull(o):           # the finger pull slot in the top; Lay Flat lays this lid top up (attribute faceup)
+        pull = pull_cut(o, m, up, pre, sides('Lid'))
+    lgw, lw, lg, lt = v('lgw'), v('lw'), v('lg'), v('lt')
+    words = {(False, False): ('through (slides out at the front or the back)', 'two sides', 'the front and back are'),
+             (False, True): ('butt (slides in at the front, stops in the back wall)', 'sides and the back',
+                             'the front is'),
+             (True, False): ('through (slides out to the left or the right)', 'front and back', 'the two sides are'),
+             (True, True): ('butt (slides out to the right, stops in the left side)', 'front, the back and the left '
+                            'side', 'the right side is')}[(along_x, butt)]
+    lx, ly = [round(m.ev(m.x('(%s) - (%s)' % (b, a))) * 10, 1) for a, b in ((x0, x1), (y0, y1))]
+    if up.itemByName(pre + 'lgt'):
+        gap = 'slide gap %s total (%slgt): %s above and below the lid edge' % (mm_in(2 * lg), pre, mm_in(lg))
+    else:
+        gap = '%s play per side in the groove (the slide gap, %slg)' % (mm_in(lg), pre)
+    out = ['Sliding lid, %s: grooves %s wide x %s deep, %s below the top of the walls, in the %s'
+           % (words[0], mm_in(lgw), mm_in(v('lgd')), mm_in(v('la')), words[1]),
+           'Lid %g x %g x %g mm (%s x %s x %s in): %s; its edges stop %s short of the groove bottoms; %s %s high so '
+           'the lid slides over' % (lx, ly, round(lt, 1), '%.2f' % (lx / 25.4), '%.2f' % (ly / 25.4),
+                                    '%.2f' % (lt / 25.4), gap, mm_in(v('ge')), words[2], mm_in(v('lh')))]
+    if rabbet:
+        out.append('Lid edges rabbeted on the underside to %s (the groove width), %s wide: Lay Flat puts that face up'
+                   % (mm_in(lw), mm_in(v('lgd'))))
+    if butt and o.get('lround'):
+        out.append('Lid corners at the stop end rounded, radius %s (%slr): clears the round groove ends the bit '
+                   'leaves, as the %s chamfer would' % (mm_in(v('lr')), pre, mm_in(v('lc'))))
+    elif butt:
+        out.append('Lid corners at the stop end chamfered %s (the bit leaves the groove corners round)' % mm_in(v('lc')))
+    out += pull
+    if lgw > lw + 2 * lg + 0.01:
+        out.append('Note: the lid groove is %s wide (the bit) for a %s lid edge, so the lid sits loose (%s play): a '
+                   'smaller bit or a wider groove setting.' % (mm_in(lgw), mm_in(lw), mm_in(lgw - lw)))
     return out
+
+
+FACEUP = ('NMJoinery', 'faceup')    # body attribute: 'outside' = NM Lay Flat lays its outside face up (nm_flat.lay)
+
+
+def pull_cut(o, m, up, pre, parts):
+    """The finger pull of a sliding lid (lid_pull): a slot {lpw} wide along the slide and {lpl} long across it,
+    round ends (radius {lpw} / 2, so any bit up to {lpw} cuts it), {lpd} = 1/3 of the lid deep into its top, its near
+    edge {lpe} in from the pull end (right / front: pull_slot). Each piece is its own sketch (as notch_pull), so a
+    resize never splits a region. The lid gets the attribute FACEUP = 'outside': Lay Flat lays it top up, and the
+    CNC cuts the slot from above (a lid with underside rabbets has no pull: check()). Returns the result lines."""
+    x0, x1, y0, y1 = pull_slot(o)
+    r, top, sks = '{lpw} / 2', '{lzb} + {lt}', []
+
+    def sk(tag):
+        k = m.comp.sketches.add(m.comp.xYConstructionPlane)
+        k.name = 'Sk Lid finger pull ' + tag
+        sks.append(k)
+        return k
+    if lid_x(o):              # the slot runs across in Y: round ends at y0 / y1
+        cx = '{w} - {lpe} - {lpw} / 2'
+        m.rect(sk('middle'), m.x(x0), m.x('%s + %s' % (y0, r)), m.x(x1), m.x('%s - %s' % (y1, r)))
+        for tag, y in (('end 1', '%s + %s' % (y0, r)), ('end 2', '%s - %s' % (y1, r))):
+            m.circle(sk(tag), m.x(cx), m.x(y), m.x('{lpw}'))
+    else:                     # across in X: round ends at x0 / x1
+        cy = '{lpe} + {lpw} / 2'
+        m.rect(sk('middle'), m.x('%s + %s' % (x0, r)), m.x(y0), m.x('%s - %s' % (x1, r)), m.x(y1))
+        for tag, x in (('end 1', '%s + %s' % (x0, r)), ('end 2', '%s - %s' % (x1, r))):
+            m.circle(sk(tag), m.x(x), m.x(cy), m.x('{lpw}'))
+    f = m.extrude(sks, CUT, m.x('%s - {lpd}' % top), m.x('%s + 1 mm' % top), parts)
+    f.name = 'Lid finger pull'
+    try:
+        m.body('Lid').attributes.add(FACEUP[0], FACEUP[1], 'outside')
+        laid = 'the lid is marked to lie top up in Lay Flat, so the CNC cuts the slot from above'
+    except Exception:
+        nm.log('lid faceup attribute failed:\n' + traceback.format_exc())
+        laid = 'NOTE: the lid could not be marked top up for Lay Flat (see nmj_log.txt): check the slot faces up'
+    v = lambda k: up.itemByName(pre + k).value * 10
+    return ['Finger pull in the lid top at the %s end: a slot %s wide (along the slide) x %s long, round ends, %s '
+            'deep (1/3 of the lid), %s in from the end (%slpw / %slpl / %slpd / %slpe); %s'
+            % ('right' if lid_x(o) else 'front', mm_in(v('lpw')), mm_in(v('lpl')), mm_in(v('lpd')), mm_in(v('lpe')),
+               pre, pre, pre, pre, laid)]
 
 
 def build(o):
     """Builds the drawer from the dialog options o. Returns (occurrence, text lines)."""
     if slide_mode(o) and not o.get('_pre'):
         o = dict(o, sl=catalog_length(o, o['sl']))   # 19.685 in -> 500 mm exactly
+    if lid_kind(o) == 'slide' and lid_x(o) and not has_face(o):
+        o = dict(o, layout=1)        # lid along X: the front and back run the full width, the sides sit between
     des = nm.design()
     nm.ensure_globals(des)
     pre = o.get('_pre') or unique_prefix(des, o['name'])
@@ -1433,6 +1883,9 @@ def build(o):
     if needs_jg(o):
         params.append(('jg', o['jg']))                      # glue gap per side: joints, groove, dados
     params.append(('bit', o.get('bit') or 'nmj_bit'))       # the drawer's own bit: reliefs, groove, dados, marks
+    if o.get('fw') and int(o['joints']) == 0:                # Small Box: target finger width (the NM Box finger_w)
+        same_fw = abs(um.evaluateExpression(o['fw'], 'mm') - um.evaluateExpression(o['t'], 'mm')) < 1e-6
+        params.append(('fw', '{t}' if same_fw else o['fw']))
     blind = face and o['joints'] == 0 and int(o['ejoint']) == 0
     if face:
         params += face_params(o)
@@ -1446,10 +1899,35 @@ def build(o):
         params += [('gd', o['gd']), ('gh', o['gh']), ('gg', '{jg}'),
                    ('gw', 'max({bt} + 2 * {gg}; {bit})')]   # a thin bottom: the groove is as wide as the bit
     nfb, nlr = div_counts(o)
-    if o['bottom'] == 1 or nfb or nlr:
+    lid = lid_kind(o)
+    slide, butt = lid == 'slide', lid_butt(o)
+    if o['bottom'] == 1 or nfb or nlr or slide:
         params.append(('ge', '1 mm'))
     if o['bottom'] == 1:      # 45 deg corner chamfer on the bottom panel: clears the round groove ends (bit radius)
         params.append(('gc', '{gd} - 2 * {ge} + {bit} / 2 + 0.3 mm'))
+    rabbet = False
+    if lid:
+        params.append(('lt', '{t}'))                         # the lid: the same stock as the walls
+    if slide:
+        same_lw = abs(um.evaluateExpression(o['lw'], 'mm') - um.evaluateExpression(o['t'], 'mm')) < 1e-6
+        rabbet = not same_lw                                 # a narrower groove: the lid edges are rabbeted
+        params += [('lw', '{lt}' if same_lw else o['lw']), ('la', o['la']), ('lgd', o['lgd'])]
+        if o.get('lgt'):      # Small Box: the slide gap is the total play; lg = the play per side
+            params += [('lgt', o['lgt']), ('lg', '{lgt} / 2')]
+        else:                 # per side (Small Boxes before the total, 13 Dec) / no setting: the glue gap
+            params.append(('lg', o.get('lg') or '{jg}'))
+        params += [('lgw', 'max({lw} + 2 * {lg}; {bit})'),   # a thin lid edge: the groove is as wide as the bit
+                   ('lz', '{h} - {la} - {lgw}'),             # groove bottom
+                   ('lzb', '{lz} + {lg} + {lw} - {lt}'),     # lid underside: its edge rests on the groove bottom + play
+                   ('lh', '{lzb} - {lg}')]                   # front (+ back) wall top: the lid slides over it
+        if butt:              # the groove turns the back corners: the bit leaves them round
+            params.append(('lc', '{lgd} - 2 * {ge} + {bit} / 2 + 0.3 mm'))
+            if o.get('lround'):
+                params.append(('lr', LID_ROUND))
+        if lid_pull(o):       # finger pull slot in the lid top: 1/3 of the lid deep, 50 mm long (less if narrow)
+            W = pull_across(o)
+            params += [('lpw', o['lpw']), ('lpd', '{lt} / 3'), ('lpe', '%g mm' % PULL_END),
+                       ('lpl', 'min(50 mm; max(0.4 * (%s); %s - 40 mm))' % (W, W))]
     if nfb or nlr:
         params += [('vt', o['vt']), ('vd', o['vd']), ('vdrop', o['vdrop'])]
         narrow = (um.evaluateExpression(o['vt'], 'mm') + 2 * um.evaluateExpression(o['jg'], 'mm')
@@ -1500,8 +1978,10 @@ def build(o):
     else:                         # sides between front & back
         walls = (('Front', '0', '0', '{w}', '{t}'), ('Back', '0', '{d} - {t}', '{w}', '{d}'),
                  ('Left', '0', '{t}', '{t}', '{d} - {t}'), ('Right', '{w} - {t}', '{t}', '{w}', '{d} - {t}'))
+    low = lid_low(o) if not face else ()      # the sliding lid passes over these
     jointed = [m.box(n, x0, y0, x1, y1, '-{eb}' if face and n == 'Front' else '0',
-                     '{h} + {etop}' if face and n == 'Front' else '{h}') for n, x0, y0, x1, y1 in walls]
+                     '{h} + {etop}' if face and n == 'Front' else '{lh}' if n in low else '{h}')
+               for n, x0, y0, x1, y1 in walls]
     if face and int(o['ejoint']) == 2:     # butt: the face is not jointed (glue / screws / Dominos)
         jointed = [b for b in jointed if b.name != 'Front']
     yf = '{et}' if face else '{t}'          # inside of the front board
@@ -1515,6 +1995,8 @@ def build(o):
     exprs['ratio'] = '%g' % float(o.get('fr', 2.0))
     exprs['gap'] = pre + 'jg'                     # the drawer's own glue gap (not the document's nmj_gap)
     exprs['bit_d'] = pre + 'bit'                  # and its own bit: the finger dogbones / T-bones
+    if o.get('fw') and o['joints'] == 0:          # Small Box: its own target finger width (NM Drawer: ratio x board)
+        exprs['finger_w'] = pre + 'fw'
     if o['joints'] == 0:
         by_pair = ({frozenset(('Front', n)): {'depth': pre + 'fd'}
                     for n in ('Left', 'Right', 'Bottom', 'Top')} if blind else None)
@@ -1539,11 +2021,14 @@ def build(o):
         if gc >= 2 * (gd - ge):
             lines.append('Note: the groove is shallower than the bit radius + 0.3 mm, so the bottom corner chamfers '
                          'show a little at the inside corners.')
+    if lid:
+        lines += lid_boards(o, m, up, pre, rabbet, sides)
+    stopped = o['top'] or slide                             # dados stop under the Top board / the sliding lid
     if nfb or nlr:
         zb = '{bt}' if o['bottom'] == 0 else '{gh} + {bt}'
-        ztop = '{h} - {tt}' if o['top'] else '{h}'
+        ztop = wall_top(o)
         zt = '%s - {vdrop}' % ztop                          # top edge of the dividers
-        zdado = ztop if o['top'] else '{h} + 1 mm'
+        zdado = ztop if stopped else '{h} + 1 mm'
 
         def dado_steps(tag, x0, y0, x1, y1, div):
             # The bit leaves round ends where a dado stops (bit radius in its corners). The part of the divider
@@ -1551,7 +2036,7 @@ def build(o):
             # in the dado. At the top it only bites when the dividers come within that of the top board; otherwise
             # it takes 0.01 mm off the hidden tongue, so the cut never misses (a cut that misses is a warning).
             m.box('Dado step %s bottom' % tag, x0, y0, x1, y1, '%s - 1 mm' % zb, '%s + {vc}' % zb, CUT, sides(div))
-            if o['top']:
+            if stopped:
                 m.box('Dado step %s top' % tag, x0, y0, x1, y1, 'min(%s - 0.01 mm; %s - {vc})' % (zt, ztop), '%s + 1 mm' % zt,
                       CUT, sides(div))
         for i in range(1, nfb + 1):       # front to back: dados in the front and back
@@ -1596,14 +2081,9 @@ def build(o):
         # They stop one bit width short of the front / back boards, so they never cross a finger, slot or dogbone
         # (a groove over the joint would confuse the machining).
         cut = sides('Left', 'Right')
-        clear = '{t} + {bit}'
-        if face:
-            y0 = '{et} + {sback}'                        # the sides start behind the face; nothing crosses them there
-        else:
-            y0 = clear if (um.evaluateExpression(o['t'], 'mm') + bit_mm(o) / 10
-                          >= um.evaluateExpression(o['sback'], 'mm')) else '{sback}'
+        y0, y1 = groove_y(o, face, lambda k: um.evaluateExpression(o[k], 'mm'))
         for x0, x1 in (('0', '{smd}'), ('{w} - {smd}', '{w}')):
-            m.box('Slide line', x0, y0, x1, '{d} - (%s)' % clear, '{sline} - {sh} / 2 - {smw} / 2',
+            m.box('Slide line', x0, y0, x1, y1, '{sline} - {sh} / 2 - {smw} / 2',
                   '{sline} - {sh} / 2 + {smw} / 2', CUT, cut)    # on the slide's centre line (its screw holes)
         lines.append('Slide line grooves on both sides, on the centre line of the slide, clear of the joints')
     fronts = ['Front']
@@ -1686,6 +2166,12 @@ def build(o):
         except Exception:
             nm.log('part names failed:\n' + traceback.format_exc())
             lines.append('Part names failed (see nmj_log.txt)')
+    if ticks_on(o):               # same: before the move to its place
+        try:
+            lines.append(slide_ticks(o, m, comp, face, nlr))
+        except Exception:
+            nm.log('slide line ticks failed:\n' + traceback.format_exc())
+            lines.append('Slide line ticks failed (see nmj_log.txt)')
     if o.get('_z') or o.get('_x') or o.get('_y'):   # bank / cabinet: to its place, follows the parameters
         bodies = adsk.core.ObjectCollection.create()
         for b in comp.bRepBodies:
@@ -1828,13 +2314,27 @@ TIPS = {
     'rev': 'Bank of drawers: the gap between the drawer faces (or false fronts), 1/8" = 3.175 mm by default. With '
            'false fronts, Sides / Top / Bottom are how far they reach past the opening edges; with face = box front, '
            'Face position sets that.',
-    'flat': 'Also make a flat copy of every board (inside face up) in its own component, for CAM. It follows size changes.',
+    'flat': 'Also make a flat copy of every board in its own component, for CAM: inside face up, or the face with '
+            'its engraved name up. It follows size changes.',
     'engrave': 'Puts each board\'s name (e.g. KITCHEN DRAWER 2 L SIDE) on its inside face in single-stroke capitals, '
                'clear of the joints, grooves, dados and cut-outs; shortened (KD2 L) where it does not fit. Nothing is '
                'cut from the board: the letters are lines (a body "<board> name") for one V-bit pass in CAM: Trace '
-               'or Engrave, e.g. the 60 deg V-bit 0.5 mm deep (a line about 0.6 mm wide). They follow size changes and '
-               'come along on the flat copies.',
+               'or Engrave, e.g. the 60 deg V-bit 0.75 mm deep (a line about 0.87 mm wide). They follow size changes and '
+               'come along on the flat copies. Lay Flat puts the face with the name up.',
     'eh': 'Height of the capitals (1/4 in = 6.35 mm).',
+    'eout': 'Names on the OUTSIDE faces instead (sides, back, bottom underside; the box front only behind a false '
+            'front, never on a face you see). Lay Flat then puts those boards outside face up, so the slide line '
+            'grooves face up. They are 1 mm wide, narrower than the end mills, so a line along each ("<board> slide '
+            'line") is cut with the names\' V-bit pass (NM Name Trace): a centre mark, about 0.87 mm wide at 0.75 mm '
+            'deep. Only for a drawer with nothing to cut on the '
+            'inside: finger joints, '
+            'bottom Between the 4 walls, no dividers. Names stay clear of the slide line groove, the joints and '
+            'pull cut-outs / screw holes.',
+    'ticks': 'The slide line groove is on the outside, but Lay Flat puts the sides inside face up, so the groove '
+             'faces down and is not cut. This adds two short ticks (10 mm line + small bar) on the slide line on the '
+             'inside of each side, 1/2 in from each end (further in where that is in the finger joint): square them '
+             'over to the outside before glue-up. Cut with the name V-bit pass (NM Name Trace / Sheet Setup). Not '
+             'needed with Names + slide marks outside.',
     'multi': 'Several drawers at once, in a grid: columns side by side, rows below each other. Every drawer has its '
              'own Width and Height (nothing has to add up). Untick a drawer to leave that space empty. In "Cabinet '
              'opening + slides" use Rows / Across instead.',
@@ -1972,6 +2472,7 @@ def add_inputs(inputs, o):
     for k, label in (('sh', 'Slide height'), ('sline', 'Slide line up'), ('sback', 'Slide setback')):
         val(c, k, label)
     _tip(c.addBoolValueInput('marks', 'Mark slide lines', True, '', o['marks']))
+    _tip(c.addBoolValueInput('ticks', 'Slide line ticks inside', True, '', bool(o.get('ticks'))))
     _tip(c.addBoolValueInput('obl', 'Own box length', True, '', bool(o.get('obl'))))
     val(c, 'bl', 'Box length')
     g = inputs.addGroupCommandInput('g_box', 'Box')
@@ -2036,6 +2537,7 @@ def add_inputs(inputs, o):
     val(c, 'hd', 'Hole dia')
     _tip(inputs.addBoolValueInput('engrave', 'Engrave part names', True, '', bool(o.get('engrave'))))
     val(inputs, 'eh', 'Letter height')
+    _tip(inputs.addBoolValueInput('eout', 'Names + slide marks outside', True, '', bool(o.get('eout'))))
     _tip(inputs.addBoolValueInput('flat', 'Lay flat', True, '', o['flat']))
     inputs.addTextBoxCommandInput('msg', '', '', 3, True)
     global grid_touched, last_cell, last_pick
@@ -2370,7 +2872,7 @@ def apply(inputs, o):
     for k in VALUE_KEYS:
         it(k).expression = o[k]
     it('div_fb').value, it('div_lr').value = int(o['div_fb']), int(o['div_lr'])
-    for k in ('top', 'flat', 'marks', 'esame', 'divs', 'obl'):
+    for k in ('top', 'flat', 'marks', 'ticks', 'esame', 'divs', 'obl'):
         it(k).value = bool(o.get(k))
     if o['ff']:                                   # a preset from before 0.9.0
         it('front').listItems.item(1).isSelected = True
@@ -2529,7 +3031,17 @@ def show(inputs):
     pos = it('epos').selectedItem.index
     for k, p in (('em', 0), ('eov', 1), ('ect', 2), ('efo', 2)):
         _vis(it(k), face and opening and pos == p)
-    _vis(it('eh'), it('engrave').value)
+    eng = it('engrave').value
+    _vis(it('eh'), eng)
+    _vis(it('eout'), eng)
+    why = outside_why({'joints': it('joints').selectedItem.index, 'bottom': it('bottom').selectedItem.index,
+                       'divs': div, 'div_fb': it('div_fb').value, 'div_lr': it('div_lr').value})
+    if it('eout').isEnabled != (not why):        # change only (same reason as _vis)
+        it('eout').isEnabled = not why
+    tip = TIPS['eout'] + (' Off for this drawer: %s.' % why if why else '')
+    if it('eout').tooltip != tip:
+        it('eout').tooltip = tip
+    _vis(it('ticks'), real and it('marks').value and not (eng and it('eout').value and not why))
 
 
 def read(inputs):
@@ -2549,7 +3061,7 @@ def read(inputs):
     if o['multi'] and o['size'] != 1:
         o['name'] = GRID_NAME
     o['fr'] = round(it('fr').value, 2)
-    for k in ('top', 'flat', 'marks', 'esame', 'engrave', 'divs', 'obl'):
+    for k in ('top', 'flat', 'marks', 'ticks', 'esame', 'engrave', 'eout', 'divs', 'obl'):
         o[k] = it(k).value
     o['ff'] = o['front'] == 1
     o['efrac'] = round(it('efrac').value, 2)

@@ -51,8 +51,9 @@ def boards(entities):
     (none picked = the whole design)."""
     des = adsk.fusion.Design.cast(adsk.core.Application.get().activeProduct)
     root = des.rootComponent
-    flat = lambda path: any(p.startswith('Flat ') for p in path.split('+'))
-    occs = [o for o in root.allOccurrences if o.isVisible and not flat(o.fullPathName)]
+    import nm_engrave as ne
+    flat = lambda occ: ne.in_flat(occ)            # Lay Flat copies, also renamed ones
+    occs = [o for o in root.allOccurrences if o.isVisible and not flat(o)]
     out, seen = [], set()
 
     def add(comp_name, body, key):
@@ -71,7 +72,7 @@ def boards(entities):
         picks = []
         for e in entities:
             if isinstance(e, adsk.fusion.BRepBody):
-                if e.isVisible and not (e.assemblyContext and flat(e.assemblyContext.fullPathName)):
+                if e.isVisible and not (e.assemblyContext and flat(e.assemblyContext)):
                     path = e.assemblyContext.fullPathName if e.assemblyContext else ''
                     add(e.parentComponent.name, e, (path, e.name))
             elif isinstance(e, adsk.fusion.Occurrence):

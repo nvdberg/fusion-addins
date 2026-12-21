@@ -3,7 +3,7 @@ NM Fit Test (Design > Create): a small test plate for one sheet, to find the gap
 
 You measure the sheet with calipers and type that thickness. It makes a "Flat Fit test <t> mm" component, already
 flat, so NM Sheet Setup and NM Name Trace take it straight away (no Lay Flat needed):
-  - Fit plate, one column per gap (default +0 / +0.1 / +0.2 / +0.3 mm per side):
+  - Fit plate, one column per gap (default +0.2 / +0.25 / +0.3 / +0.35 mm per side, round the 0.3 default):
       finger slots: open notches strip width + 2 gap wide from the front edge, as deep as a real finger joint (t + gap / 2),
                     through. Width is what matters: both the finger and the notch are cut by the bit; the sheet's faces are not.
                     A real NM Joint corner makes the finger 1 gap narrower and the notch 1 gap wider (gap / 2 per wall on
@@ -29,7 +29,7 @@ VI = adsk.core.ValueInput.createByString
 NEW = adsk.fusion.FeatureOperations.NewBodyFeatureOperation
 CUT = adsk.fusion.FeatureOperations.CutFeatureOperation
 RELIEFS = ['None (square)', 'Dogbones', 'T-bones sideways (into the slot walls)', 'T-bones deep (past the slot end)']
-DEFAULTS = {'t': '12 mm', 'gaps': '0, 0.1, 0.2, 0.3', 'sw': '24 mm', 'sl': '150 mm', 'holes': True, 'pd': '20 mm', 'blind': False,
+DEFAULTS = {'t': '12 mm', 'gaps': '0.2, 0.25, 0.3, 0.35', 'sw': '24 mm', 'sl': '150 mm', 'holes': True, 'pd': '20 mm', 'blind': False,
             'efrac': 0.75, 'relief': 1, 'th': '5 mm', 'bit': 'nmj_bit'}
 PLATE, STRIP, PEG = 'Fit plate', 'Fit strip', 'Fit peg'
 nm = None
@@ -340,7 +340,7 @@ class Created(adsk.core.CommandCreatedEventHandler):
                 'average: the slots are cut this deep (+ gap / 2), as in a real joint.')
             s = inputs.addStringValueInput('gaps', 'Gaps per side (mm)', last['gaps'])
             s.tooltip = 'The glue gap on each side of a finger. The opening is cut 2 x this wider than the strip: 0.1 = 0.2 in '\
-                'total. One column per gap, each engraved: 0, 0.1, 0.2, 0.3 tests the usual range (NM joints use nmj_gap).'
+                'total. One column per gap, each engraved: 0.2, 0.25, 0.3, 0.35 tests round the 0.3 default (NM joints use nmj_gap).'
             val('sw', 'Strip width', 'The test strip is the finger; every slot is this + 2 x the gap. About 2 x the '
                 'thickness is what NM Joint makes (24 mm for 12 mm).')
             val('sl', 'Strip length', 'Long enough to hold while you push it in.')

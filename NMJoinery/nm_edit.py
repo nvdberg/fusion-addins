@@ -451,6 +451,17 @@ def bit_comments(rec, new):
         nm.log('edit: bit comment not updated:\n' + traceback.format_exc())
 
 
+def gap_comment(rec, new):
+    """<name>_jg's comment: per side and the real total, from the value now (16 Dec: 'glue gap per side (0.125 mm =
+    0.25 mm total play; ...)'), after a size-only edit changed it."""
+    try:
+        p = nm.design().userParameters.itemByName(rec['pre'] + 'jg')
+        if p and ': ' in p.comment:
+            p.comment = p.comment.split(': ', 1)[0] + ': ' + mod('drawer').jg_comment(p.expression)
+    except Exception:
+        nm.log('edit: glue gap comment not updated:\n' + traceback.format_exc())
+
+
 def apply(cf, new):
     """Applies the edited dialog values. Returns 'sizes' or 'rebuilt'."""
     rec = record(cf)
@@ -465,6 +476,7 @@ def apply(cf, new):
                     p.expression = e
         if rec['kind'] in ('drawer', 'smallbox'):
             bit_comments(rec, new)
+            gap_comment(rec, new)
         cf.customNamedValues.addOrSetValue('opts', json.dumps(new))
         return 'sizes'
     lost = rebuild(rec, new)

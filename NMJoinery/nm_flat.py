@@ -8,14 +8,18 @@
 #   then standard or custom sheets), each sheet a translucent body of its own (use it as CAM stock: From solid).
 #   Sheets lie as on the machine: width left to right (X), length front to back (Y), next to the model.
 #   Outlines are rectangles (the board's box, fingers included); grain stays along the sheet length unless turning
-#   is allowed. A board with finger joints (has_fingers) gets at least FINGER_GAP round it: the waste piece in each
-#   notch then stays joined to the sheet instead of being cut free by the neighbour's cut and coming loose.
+#   is allowed. A board with finger joints (has_fingers) gets at least finger_gap() round it (20 mm with a 1/4" bit,
+#   16 Dec 2026; was 25 mm): the waste piece in each notch then stays joined to the sheet instead of being cut free
+#   by the neighbour's cut and coming loose.
 #   The packer tries several orders and rules and keeps the layout with the fewest sheets.
 #   Start on my pieces: sheet bodies of your own (NM Sheet Stock, or any flat solids; a picked component = all its
 #   bodies) are filled first, each with the boards of its thickness; what you cut away from a piece (a used corner, a
 #   notch, a hole) stays free of boards, and the boards land on it. "Only my pieces": no new sheets, boards that do
 #   not fit are listed in the note. (13 Dec 2026: several pieces; before it one start sheet, dependency 'stock'.)
-import adsk.core, adsk.fusion, os, json, math, re, traceback, datetime
+#   Boards left over on your pieces (or going to a new sheet while your pieces are in use): a harder search on your
+#   pieces (harder(), 15 Dec 2026), and with Only my pieces the smallest change that fits them all (fit_tip). The
+#   dialogs show what OK would give in a "With these settings" line (live_text).
+import adsk.core, adsk.fusion, os, json, math, re, traceback, datetime, time
 
 FLAT_ID = 'NMWoodworks.Flat'
 CMD_ID = 'nmjLayFlat'
@@ -24,6 +28,10 @@ STOCK_COMP = 'Sheet stock'                  # its components' names start with t
 STOCK_CLEAR = 10.0                        # cm kept between the model and new Sheet stock (behind it)
 PIECE_GAP = 5.0                           # cm between your pieces, laid out in a row behind the model
 PIECE_MAX = 50                            # most pieces in one go
+STOCK_FEAT = 'NMWoodworks.SheetStock'     # the timeline item of a Sheet stock (holds its rows; double-click = edit)
+STOCK_EDIT_ID = 'nmjSheetStockEdit'
+STOCK_EDIT_NAME = 'Edit NM Sheet Stock'
+SIZE_TOL = 1e-3                           # cm (0.01 mm): two sizes closer than this are the same
 ATTR = 'NMJoinery'                        # attribute group: 'grain' = 'Y' on a piece (its length runs along its Y)
 EDIT_ID = 'nmjLayFlatEdit'
 PANEL_ID = 'SolidCreatePanel'
@@ -47,7 +55,33 @@ BITS = [('1/8" bit (3.2 mm)', 3.175), ('1/4" bit (6.35 mm)', 6.35), ('3/8" bit (
         ('12 mm bit', 12.0), ('Minimum distance (type it)', None)]
 BIT_FREE = len(BITS) - 1
 BIT_EXTRA = 2.0                         # mm added to the bit diameter: the spacing a picked bit gives
-FINGER_GAP = 2.5                        # cm (25 mm): least space round a nested board with finger joints (notch waste)
+# Room round a nested board with finger joints (the notch waste must stay joined to the sheet), 16 Dec 2026 (user: 20 mm
+# instead of 25). With the 1/4" bit (T2: Amana 46712-K Spektra Mortise Compression, 1/4" D x 1" CL x 1/4" SH) the two
+# neighbouring contours leave 20 - 2 x 6.35 = 7.3 mm of sheet web between the parts (25 mm left 12.3 mm): enough to
+# keep the notch waste attached. Never less than 2 x the bit + 6 mm, so a bigger bit gets more (3/8": 25.05 mm).
+# The bit is Lay Flat's own bit choice (BITS); with "Minimum distance (type it)" it is not known: the 1/4" bit.
+# How it combines with the Spacing setting: a finger board keeps max(finger gap, spacing) from every neighbour (dd),
+# plain boards keep the spacing; so a Spacing of 25 mm still gives 25 mm everywhere.
+FINGER_GAP_MIN = 2.0                    # cm (20 mm)
+FINGER_WEB = 0.6                        # cm: the finger gap is at least 2 x the bit + this (6 mm of web)
+FINGER_BIT = 0.635                      # cm: the bit taken when Lay Flat does not know it (a typed spacing)
+
+
+def finger_gap(bit=None):
+    """cm: the least space round a finger board for a bit of this diameter (cm; None = FINGER_BIT)."""
+    return max(FINGER_GAP_MIN, 2 * (bit if bit else FINGER_BIT) + FINGER_WEB)
+
+
+def bit_of(o):
+    """Lay Flat's bit (cm) from the settings o ('bit' = an index in BITS), None when it is not known."""
+    try:
+        b = int(o.get('bit'))
+        return BITS[b][1] / 10 if 0 <= b < len(BITS) and BITS[b][1] else None
+    except Exception:
+        return None
+
+
+FINGER_GAP = finger_gap()               # cm (20 mm): with the 1/4" bit; other modules and tests read this name
 PLAIN_CM2 = 0.05                        # cm2: an outline this much smaller than its box is no plain rectangle
 
 
@@ -57,7 +91,8 @@ def bit_gap(i):
 
 DEFAULTS = {'gap': '20 mm', 'layout': 0, 'sheet': 0, 'sl': '96 in', 'sw': '48 in', 'margin': '20 mm',
             'rotate': False, 'offcuts': '', 'bit': 1, 'showsheets': True, 'corner': 0,
-            'only': False, 'pmargin': '10 mm'}   # only: no new sheets; pmargin: edge margin on your own pieces
+            'only': False, 'pmargin': '10 mm',   # only: no new sheets; pmargin: edge margin on your own pieces
+            'names': False, 'nameh': '6.35 mm'}  # Name every board (nm_names, 21 Dec 2026) and its letter height
 # "Sheet 1 used" (0.10): a used rectangle on sheet 1 as parameters. No longer in the dialog (Start on sheet does it),
 # but flats made with it keep these parameters and still nest around it
 BLOCK_KEYS = ('bw', 'bh', 'bx', 'by', 'bt')
@@ -83,6 +118,8 @@ def _text(inp, html):
         inp.formattedText = html
 
 definition = None
+stock_definition = None                   # NM Sheet Stock's timeline item type (register)
+_menu = []                                # the right-click menu handler (register / unregister)
 
 
 def _vec(a, b):
@@ -275,6 +312,408 @@ def pack(parts, offcuts, sheet, turn, block=None, first=None, inset=None):
                 if best is None or score < best[0]:
                     best = (score, [b for b in bins if b.placed], left)
     return best[1], best[2]
+
+
+# ------------------------------------------------------------------------------------------------ try harder (15 Dec 2026)
+# pack() is quick but greedy: on the user's 16.5 in piece it left a Small Box's lid out where a fit exists (by eye
+# and by search). When boards are left over (or would open a new sheet) while your own pieces are in use, these
+# search harder, piece by piece, in the boards' own frame (x along the piece length from the start corner, y across,
+# both from the edge margin): every order of the boards and both turns, each board at its first free spot (least
+# far along, then across), the same layout reached twice searched once; above FIT_EXACT boards on a piece: many
+# orders (fixed ones, then seeded shuffles). Spacing as arrange() keeps it: plain boards the spacing apart, a board
+# with finger joints max(finger gap, spacing) from every neighbour, the edge margin to the piece edges, cut-away parts
+# (grown by the margin) free, finger boards D more from them. The work is counted in steps, not seconds, so the
+# same input always gives the same layout (the clock only stops a run that would pass FIT_HARD seconds).
+# Note: pack() packs a finger board as its box + dd all round, so two finger boards end up finger gap + dd apart
+# (30 mm at 10 mm spacing); the harder search keeps exactly max(finger gap, spacing) between them, the rule itself.
+FIT_EXACT = 8                           # boards on one piece searched over every order and turn
+FIT_STEPS = 600000                      # work steps for one Lay Flat compute (a step is about 1.5 to 3 us: 1 to 2 s)
+FIT_LIVE = 80000                        # the same for the dialog's "With these settings" line (under 0.3 s)
+FIT_HARD = 2.5                          # seconds: never more, whatever the steps say
+FIT_FULL = 6                            # up to this many boards: also every free corner, not only the first spot
+ORDERS_MAX, ORDERS_STILL = 200, 40      # more boards than FIT_EXACT: at most this many orders, or this many without gain
+
+
+class _Budget:
+    """Work steps left for the harder search, and the clock that stops it at FIT_HARD seconds."""
+    def __init__(self, steps, hard=FIT_HARD, end=None):
+        self.left, self.cut, self.n = steps, False, 0
+        self.end = end if end is not None else time.perf_counter() + hard
+
+    def take(self, k=1):
+        self.left -= k
+        self.n += 1
+        if self.left < 0 or (self.n & 127 == 0 and time.perf_counter() > self.end):
+            self.left, self.cut = -1, True
+        return self.left >= 0
+
+class _Fit:
+    """One piece: w x h boards placed in its own frame 0..U x 0..V (the boards themselves, without spacing)."""
+
+    def __init__(self, U, V, gap, fc, D, obst, turn, bud):
+        self.U, self.V, self.gap, self.fc, self.D, self.turn, self.bud = U, V, gap, fc, D, turn, bud
+        self.obst = list(obst)              # (x0, y0, x1, y1): plain boards stay out, finger boards D further
+        self.obf = [(a - D, b - D, c + D, d + D) for a, b, c, d in self.obst] if D > EPS else self.obst
+
+    def ok(self, lay, x, y, w, h, f):
+        if x < -EPS or y < -EPS or x + w > self.U + EPS or y + h > self.V + EPS:
+            return False
+        for q in lay:
+            c = self.fc if (f or q[4]) else self.gap
+            if x < q[2] + c - EPS and x + w + c > q[0] + EPS and y < q[3] + c - EPS and y + h + c > q[1] + EPS:
+                return False
+        for o in (self.obf if f else self.obst):
+            if x < o[2] - EPS and x + w > o[0] + EPS and y < o[3] - EPS and y + h > o[1] + EPS:
+                return False
+        return True
+
+    def spots(self, lay, w, h, f, first=True):
+        """Where a w x h board can go among the boards in lay [(x0, y0, x1, y1, finger, ...)]: the first free spot
+        (least far along x, then y), or with first=False every free spot pushed against something on both sides.
+        Every free place can slide back to one of these, so a board that has none fits nowhere."""
+        if not self.bud.take(1 + len(lay)):
+            return []
+        if w > self.U + EPS or h > self.V + EPS:
+            return []
+        gap, fc = self.gap, self.fc
+        cl = [(q[2] + (fc if (f or q[4]) else gap), q[3] + (fc if (f or q[4]) else gap)) for q in lay]
+        obs = self.obf if f else self.obst
+        xs = sorted(set([0.0] + [c[0] for c in cl] + [o[2] for o in obs]))
+        ys = sorted(set([0.0] + [c[1] for c in cl] + [o[3] for o in obs]))
+        out = []
+        for x in xs:
+            if x + w > self.U + EPS:
+                break
+            for y in ys:
+                if y + h > self.V + EPS:
+                    break
+                if self.ok(lay, x, y, w, h, f):
+                    if first:
+                        return [(x, y)]
+                    if (x < EPS or not self.ok(lay, x - 1e-3, y, w, h, f)) and \
+                            (y < EPS or not self.ok(lay, x, y - 1e-3, w, h, f)):
+                        out.append((x, y))
+        return out
+
+    def run(self, boards, must=(), full=False):
+        """boards [(id, w, h, finger)]: the most of them on the piece, all of must among them (else none).
+        Returns {id: (x, y, turned)}; the best is the most boards, then the most area, then the least far along."""
+        must = set(must)
+        if len(boards) > FIT_EXACT:
+            return self.orders(boards, must)
+        cls = {}
+        for b in sorted(boards, key=lambda b: b[0] not in must):     # the same size: the ones that must, first
+            cls.setdefault((round(b[1], 5), round(b[2], 5), bool(b[3])), []).append(b[0])
+        keys = sorted(cls, key=lambda k: (-k[0] * k[1], -max(k[0], k[1]), k))
+        mk = {k for k in keys if must & set(cls[k])}
+        need = {k: len(must & set(cls[k])) for k in mk}
+        n_all, best, seen = len(boards), [None], set()
+
+        def score(lay):
+            return (len(lay), round(sum((q[2] - q[0]) * (q[3] - q[1]) for q in lay), 3),
+                    -round(max(q[2] for q in lay), 3) if lay else 0.0, -round(max(q[3] for q in lay), 3) if lay else 0.0)
+
+        def keep(lay):
+            got = {}
+            for q in lay:
+                got[q[5]] = got.get(q[5], 0) + 1
+            if any(got.get(k, 0) < need[k] for k in mk):
+                return
+            s = score(lay)
+            if best[0] is None or s > best[0][0]:
+                best[0] = (s, list(lay))
+
+        def dfs(lay, left):
+            if self.bud.left < 0:
+                return True
+            kids = []
+            for k in keys:
+                if not left[k]:
+                    continue
+                w, h, f = k
+                for r in ((False, True) if self.turn and abs(w - h) > EPS else (False,)):
+                    a, b_ = (h, w) if r else (w, h)
+                    for s in self.spots(lay, a, b_, f, not full):
+                        kids.append((k, r, s, a, b_))
+            if not kids:
+                keep(lay)
+                return len(lay) == n_all
+            ks = set(c[0] for c in kids)
+            for k in mk:                    # a board that must be on this piece fits nowhere now: dead end
+                placed = len(cls[k]) - left[k]
+                if k not in ks and placed < need[k]:
+                    return False
+            if best[0] is not None and len(lay) + sum(left[k] for k in ks) <= best[0][0][0]:
+                return False                # cannot beat the best: every board that still fits, at most
+            for k, r, (x, y), a, b_ in kids:
+                q = (x, y, x + a, y + b_, k[2], k, r)
+                st = frozenset((p[5], p[6], round(p[0], 6), round(p[1], 6)) for p in lay + [q])
+                if st in seen:
+                    continue
+                seen.add(st)
+                left[k] -= 1
+                stop = dfs(lay + [q], left)
+                left[k] += 1
+                if stop:
+                    return True
+            return False
+        dfs([], {k: len(v) for k, v in cls.items()})
+        if best[0] is None:
+            return {}
+        out, nxt = {}, {k: 0 for k in cls}
+        for q in sorted(best[0][1], key=lambda q: (q[0], q[1])):
+            k = q[5]
+            out[cls[k][nxt[k]]] = (q[0], q[1], q[6])
+            nxt[k] += 1
+        return out
+
+    def orders(self, boards, must):
+        """Many boards on one piece: each order of a fixed list and then seeded shuffles, every board at its first
+        free spot (turned when that spot is nearer the start). Stops at all placed or when the steps run out."""
+        import random
+        keys = (lambda b: -b[1] * b[2], lambda b: -max(b[1], b[2]), lambda b: -(b[1] + b[2]),
+                lambda b: -b[1], lambda b: -b[2], lambda b: -min(b[1], b[2]))
+        base = sorted(boards, key=lambda b: (b[0] not in must, -b[1] * b[2], b[0]))
+        rnd = random.Random(len(boards) * 7919 + int(sum(b[1] * 1000 + b[2] for b in boards)))
+        best, still = None, 0
+        seqs = [sorted(boards, key=lambda b, kf=kf: (b[0] not in must, kf(b), b[0])) for kf in keys]
+        for n in range(ORDERS_MAX):
+            if still >= ORDERS_STILL:           # no better layout for a while: this is it
+                break
+            if n < len(seqs):
+                seq = seqs[n]
+            else:
+                rest = [b for b in base if b[0] not in must]
+                rnd.shuffle(rest)
+                head = [b for b in base if b[0] in must]
+                rnd.shuffle(head)
+                seq = head + rest
+            lay, pos, bad = [], {}, False
+            for i, w, h, f in seq:
+                got = None
+                for r in ((False, True) if self.turn and abs(w - h) > EPS else (False,)):
+                    a, b_ = (h, w) if r else (w, h)
+                    s = self.spots(lay, a, b_, f)
+                    if s and (got is None or s[0] < got[0]):
+                        got = (s[0], r, a, b_)
+                if self.bud.left < 0:
+                    break
+                if got is None:
+                    if i in must:
+                        bad = True
+                        break
+                    continue
+                (x, y), r, a, b_ = got
+                lay.append((x, y, x + a, y + b_, f))
+                pos[i] = (x, y, r)
+            if self.bud.left < 0 and n:
+                break
+            if bad:
+                continue
+            s = (len(pos), round(sum((q[2] - q[0]) * (q[3] - q[1]) for q in lay), 3),
+                 -round(max((q[2] for q in lay), default=0.0), 3))
+            if best is None or s > best[0]:
+                best, still = (s, pos), 0
+            else:
+                still += 1
+            if len(pos) == len(boards):
+                break
+        return best[1] if best else {}
+
+
+def fit_piece(geo, boards, must, gap, D, turn, bud, full=True):
+    """The best layout of boards [(id, w, h, finger)] on one piece geo = (U, V, cut-away parts) -> {id: (x, y, r)}.
+    The first spot of every order first; when that leaves boards out, small sets also try every free corner."""
+    fc = gap + D if D > EPS else gap
+    ft = _Fit(geo[0], geo[1], gap, fc, D, geo[2], turn, bud)
+    pos = ft.run(boards, must)
+    if full and len(pos) < len(boards) and len(boards) <= FIT_FULL and bud.left > 0:
+        more = ft.run(boards, must, full=True)
+        if len(more) > len(pos):
+            pos = more
+    return pos
+
+
+def piece_geo(st, fu, fv, pm, gap):
+    """Your piece in the packer's frame (flipped to start at the chosen corner): (blocks for the bin cut, as
+    arrange() has always cut them, and (U, V, cut-away parts) in the boards' frame for the harder search)."""
+    blocks = [(st['L'] - ux - uw if fu else ux, st['W'] - uy - uh if fv else uy, uw, uh)
+              for ux, uy, uw, uh in st['blocks']]
+    c = max(pm, gap)                        # a cut-away edge is a sheet edge: the edge margin (at least the spacing)
+    E = coarse([(ux - c, uy - c, uw + 2 * c, uh + 2 * c) for ux, uy, uw, uh in blocks])
+    return E, (st['L'] - 2 * pm, st['W'] - 2 * pm, [(ux - pm, uy - pm, ux - pm + uw, uy - pm + uh) for ux, uy, uw, uh in E])
+
+
+def piece_bin(st, fu, fv, pm, gap, D):
+    """Your piece as pack()'s first bin: D wider on each side (finger room), its cut-away parts taken out, .meta =
+    (st, fu, fv) for arrange(), .geo for the harder search."""
+    fb = _Bin('mine', st['L'] - 2 * pm + gap + 2 * D, st['W'] - 2 * pm + gap + 2 * D)
+    E, fb.geo = piece_geo(st, fu, fv, pm, gap)        # cut-away parts grown by max(pm, gap)
+    for ux, uy, uw, uh in E:
+        fb.cut(ux - pm + gap + D, uy - pm + gap + D, uw - gap, uh - gap)   # a board at p (from pm - D + p) keeps c
+    fb.meta = (st, fu, fv)
+    return fb
+
+
+def _to_bin(fb, pos, sizes, dd, D):
+    """A fresh copy of your piece's bin with the boards at pos (boards' frame) as pack() would have put them: a
+    finger board's packer spot is its own corner (arrange adds dd), a plain board's lies D further (the inset)."""
+    b = fb.clone()
+    for pid, (x, y, r) in sorted(pos.items(), key=lambda t: (t[1][0], t[1][1], t[0])):
+        sh = 0.0 if pid in dd else D
+        w, h = sizes[pid]
+        b.placed.append((pid, x + sh, y + sh, r))
+        b.area += w * h
+        b.ext = (max(b.ext[0], x + sh + (h if r else w)), max(b.ext[1], y + sh + (w if r else h)))
+    return b
+
+
+def harder(firsts, bins, left, sizes, dd, D, gap, turn, bud, only, repack, full=True):
+    """pack()'s result made better where it can: boards left over (Only my pieces) or on leftovers / new sheets
+    are tried on your pieces with the harder search. firsts: your pieces' bins (fresh, .geo set), bins / left: what
+    pack() gave, sizes {id: (w, h)}, repack(ids) -> (bins, left) for what still has to go elsewhere (not only).
+    Returns (bins, left, changed). Taken only when it places more boards, or as many on fewer new sheets / pieces."""
+    mine = {id(b.meta): b for b in bins if b.key == 'mine'}
+    on = {k: [p[0] for p in mine[id(f.meta)].placed] if id(f.meta) in mine else [] for k, f in enumerate(firsts)}
+    if only:
+        extra = list(left)
+    else:
+        extra = list(left) + [p[0] for b in bins if b.key != 'mine' for p in b.placed]
+    if not extra:
+        return bins, left, False
+    if not only:                            # new sheets allowed: worth it only if it can save one (by area)
+        cap = sum((f.geo[0] + gap) * (f.geo[1] + gap) for f in firsts) - sum(
+            (sizes[i][0] + gap) * (sizes[i][1] + gap) for k in on for i in on[k])
+        need = sum((sizes[i][0] + gap) * (sizes[i][1] + gap) for i in extra if i not in left)
+        if need > cap + EPS:
+            return bins, left, False
+    fin = lambda i: i in dd
+    bl = lambda ids: [(i, sizes[i][0], sizes[i][1], fin(i)) for i in ids]
+
+    def result(lays, rest):
+        """bins for the layouts {piece k: pos} (others as pack had them), + what goes elsewhere."""
+        nb = []
+        for k, f in enumerate(firsts):
+            if k in lays:
+                if lays[k]:
+                    nb.append(_to_bin(f, lays[k], sizes, dd, D))
+            elif id(f.meta) in mine:
+                nb.append(mine[id(f.meta)])
+        if only:
+            return nb + [b for b in bins if b.key != 'mine'], sorted(rest, key=lambda i: left.index(i)
+                                                                     if i in left else len(left) + i)
+        ob, ol = repack(rest) if rest else ([], [])
+        return nb + ob, ol
+
+    def score(nb, nl):
+        return (len(nl), sum(1 for b in nb if b.key == 'sheet'), sum(1 for b in nb if b.key not in ('mine', 'sheet')),
+                round(sum(sizes[p[0]][0] * sizes[p[0]][1] for b in nb if b.key != 'mine' for p in b.placed), 1),
+                sum(1 for b in nb if b.key == 'mine'))
+    best = (score(bins, left), bins, left)
+    # A: each piece in use keeps its boards and takes what it can of the rest; then the unused pieces
+    order = [k for k in on if on[k]] + [k for k in on if not on[k]]
+    rest, lays = list(extra), {}
+    for k in order:
+        if not rest or bud.left < 0:
+            break
+        pos = fit_piece(firsts[k].geo, bl(on[k] + rest), on[k], gap, D, turn, bud, full)
+        if pos and len(pos) > len(on[k]):
+            lays[k] = pos
+            rest = [i for i in rest if i not in pos]
+    if lays:
+        nb, nl = result(lays, rest)
+        s = score(nb, nl)
+        if s < best[0]:
+            best = (s, nb, nl)
+    # B: start again, the roomiest piece first, each taking the most boards it can (fewer pieces in use)
+    if bud.left > 0 and len(firsts) > 1:
+        pool = [i for k in on for i in on[k]] + extra
+        pool = sorted(set(pool), key=pool.index)
+        room = lambda k: firsts[k].geo[0] * firsts[k].geo[1]
+        lays2, rest2 = {}, list(pool)
+        for k in sorted(range(len(firsts)), key=lambda k: (-room(k), k)):
+            if not rest2 or bud.left < 0:
+                break
+            pos = fit_piece(firsts[k].geo, bl(rest2), (), gap, D, turn, bud, full)
+            lays2[k] = pos
+            rest2 = [i for i in rest2 if i not in pos]
+        if bud.left >= 0:
+            for k in range(len(firsts)):
+                lays2.setdefault(k, {})
+            nb, nl = result(lays2, rest2)
+            s = score(nb, nl)
+            if s < best[0]:
+                best = (s, nb, nl)
+    return best[1], best[2], best[1] is not bins
+
+
+def fit_tip(pcs, bins, left, sizes, flats, dd, gap, pm, o, bud):
+    """Boards left over on your pieces (Only my pieces): the smallest single change that fits them all, as one
+    plain sentence ('' when none is found). Tried each alone, the cheap way first: the edge margin on your pieces
+    (15, 10, 5 mm, never below 5), the spacing (5 mm steps down to the bit + 1 mm, or 8 mm with no bit picked; finger
+    boards keep the finger gap), turning boards (when off). Each kind is first tried at its far end: no fit there, none
+    nearer either (a smaller margin or spacing only ever gives more room). Every fit said was found, by the same
+    search and spacing rules as the layout itself."""
+    ids = [p[0] for b in bins if b.key == 'mine' for p in b.placed] + list(left)
+    fing = {}
+    fgap = finger_gap(bit_of(o))
+
+    def fingers(i, g):
+        if g >= fgap - EPS:
+            return False
+        if gap < fgap - EPS:
+            return i in dd
+        if i not in fing:
+            fing[i] = bool(has_fingers(flats[i][0]))
+        return fing[i]
+
+    def allfit(pm2, g2, rot):
+        """The layout steps again with the change (pack(), then the harder search): all of ids on your pieces?"""
+        dd2 = {i: fgap - g2 for i in ids if fingers(i, g2)}
+        D2 = fgap - g2 if dd2 else 0.0
+        parts2 = [(i, sizes[i][0] + g2 + 2 * dd2.get(i, 0.0), sizes[i][1] + g2 + 2 * dd2.get(i, 0.0)) for i in ids]
+        ins2 = {i: D2 for i in ids if i not in dd2} if D2 else None
+        fs = [piece_bin(st, fu, fv, pm2, g2, D2) for st, fu, fv in pcs if min(st['L'], st['W']) > 2 * pm2 + EPS]
+        if not fs:
+            return False
+        b2, l2 = pack(parts2, [], None, rot, None, fs, ins2)
+        if l2 and bud.left >= 0:
+            b2, l2, _ = harder(fs, b2, l2, sizes, dd2, D2, g2, rot, bud, True, None, full=False)
+        return not l2
+
+    def first(cands, f):
+        """The candidate nearest the setting now that fits (cands from near to far), or None. Tried from the far
+        end inwards up to the first that does not fit: a fit is cheap to find, a miss is costly to be sure of, so
+        one miss per kind; when the steps run out the nearest fit found so far is said (it was found, so it fits)."""
+        got = None
+        for c in reversed(cands):
+            if bud.left < 0 or not f(c):
+                break
+            got = c
+        return got
+    out = []
+    lab = 'Edge margin on my pieces' if o.get('pmargin') is not None else 'Edge margin'
+    v = first([c for c in (1.5, 1.0, 0.5) if c < pm - EPS], lambda c: allfit(c, gap, o['rotate']))
+    if v is not None:
+        out.append('%s %s mm' % (lab, _mm(v)))
+    b = o.get('bit')
+    lo = (BITS[b][1] + 1.0) / 10 if isinstance(b, int) and 0 <= b < len(BITS) and BITS[b][1] else 0.8
+    lo = math.ceil(lo * 20 - 1e-6) / 20     # up to a whole half mm (1/4" bit: 7.5 mm, never 7.35 shown as 7.3)
+    cands = [k * 0.5 for k in range(int(gap / 0.5 + EPS), 0, -1) if lo + EPS < k * 0.5 < gap - EPS]
+    if lo < gap - EPS:
+        cands.append(lo)
+    v = first(cands, lambda c: allfit(pm, c, o['rotate']))
+    if v is not None:
+        fb = any(fingers(i, v) for i in ids)
+        out.append('Spacing %s mm%s' % (_mm(v), ' (finger boards keep %s mm)' % _mm(fgap) if fb else ''))
+    if not o['rotate'] and bud.left >= 0 and allfit(pm, gap, True):
+        out.append('Turn boards 90° on')
+    if out:
+        return 'All %d fit with %s.' % (len(ids), ', or '.join(out))
+    if bud.left < 0:
+        return ''
+    return 'No single change found that fits all %d (edge margin down to 5 mm, spacing down to %s mm%s).' % (
+        len(ids), _mm(lo), ', turning' if not o['rotate'] else '')
 
 
 def parse_offcuts(text):
@@ -647,7 +1086,8 @@ def arrange(flats, o, x0, y0, labels=None):
     box moves, the board is never mirrored). On your own sheet the packer's frame is flipped before packing (its
     cut-away parts with it), so the start end and side are the chosen ones whichever way the sheet lies.
     A board with finger joints packs as its box + 2 dd both ways and lies dd in from where the packer put it,
-    dd = FINGER_GAP - spacing (0 when the spacing is already that much): FINGER_GAP or more to every neighbour, a cut
+    dd = finger gap - spacing (0 when the spacing is already that much): the finger gap (finger_gap(), from Lay Flat's
+    bit) or more to every neighbour, a cut
     edge or the margin, while plain boards keep the spacing between them.
     Your pieces: o['stocks'] (sheet_shape each; o['stock'] = the one start sheet of flats made before 13 Dec 2026)
     are filled first, each with the boards within STOCK_TOL of its thickness, o['pmargin'] (None: the sheet margin)
@@ -676,18 +1116,21 @@ def arrange(flats, o, x0, y0, labels=None):
     blk = (bx, by, bw, bh) if bw > EPS and bh > EPS else None     # cm, from the sheet's lower left corner
     sheet = usable(SL, SW) if SL > 2 * m and SW > 2 * m and not only else None
     sheets, notes, y = [], [], y0
+    bud = _Budget(FIT_LIVE if o.get('fit') == 'live' else FIT_STEPS)     # the harder search's work for this run
+    live = o['_live'] = []                  # per thickness, for the dialog's "With these settings" line
     dd = {}                                 # board index -> extra room on each side (cm), finger boards only
     nm_ = lambda i: (labels[i] if labels and i < len(labels) and labels[i] else 'board %d' % (i + 1))
-    if gap < FINGER_GAP - EPS:
+    fgap = finger_gap(bit_of(o))            # cm round a finger board (20 mm with a 1/4" bit)
+    if gap < fgap - EPS:
         fg = [has_fingers(grp[0]) for grp in flats]
-        dd = {i: FINGER_GAP - gap for i, f in enumerate(fg) if f}
+        dd = {i: fgap - gap for i, f in enumerate(fg) if f}
         unread = [i for i, f in enumerate(fg) if f is None]
         if unread:
             notes.append('Could not read the outline of %s: %s the normal spacing; if %s finger joints, give %s %s mm '
                          'round by hand (or raise the spacing)' % (
                              ', '.join(nm_(i) for i in unread), 'it keeps' if len(unread) == 1 else 'they keep',
                              'it has' if len(unread) == 1 else 'they have', 'it' if len(unread) == 1 else 'them',
-                             _mm(FINGER_GAP)))
+                             _mm(fgap)))
     order = sorted(groups, reverse=True)
     blk_t = (order[0] if bt <= EPS else min(order, key=lambda g: abs(g / 10 - bt))) if blk and order else None
     if blk_t is not None and bt > EPS and abs(blk_t / 10 - bt) > 0.03:
@@ -718,30 +1161,25 @@ def arrange(flats, o, x0, y0, labels=None):
         # finger room only between boards (13 Dec 2026): against an edge the margin keeps the notch waste joined.
         # Every bin is D wider on each side and its frame starts D before the margin; a finger board's room may
         # reach into that band, a plain board keeps D from the bin's edges (inset): both keep the margin to the edge
-        D = FINGER_GAP - gap if any(i in dd for i, _, _ in groups[tmm]) else 0.0
+        D = fgap - gap if any(i in dd for i, _, _ in groups[tmm]) else 0.0
         wide = lambda u: (u[0] + 2 * D, u[1] + 2 * D)
         ins = {i: D for i, _, _ in groups[tmm] if i not in dd} if D else None
         offs = [(k,) + wide(usable(c[0], c[1])) for k, c in enumerate(pool)
                 if not c[3] and (c[2] is None or abs(c[2] - t) < 0.03) and c[0] > 2 * m and c[1] > 2 * m]
         sheet_t = wide(sheet) if sheet else None
         firsts, small = [], []              # your pieces of this thickness, each its own first bin
+        pcs = []                            # all of them with their frame flips (the tip may use a small one)
         for st in st_of.get(tmm, []):
-            if st['L'] <= 2 * pm or st['W'] <= 2 * pm:
-                small.append(st['name'])
-                continue
-            fb = _Bin('mine', st['L'] - 2 * pm + gap + 2 * D, st['W'] - 2 * pm + gap + 2 * D)
             # your sheet's frame (its length along u) flipped so it starts at the chosen corner: u / v pointing away
             # from that corner, into the sheet (ix: +1 = from the left, iy: +1 = from the front)
             ix, iy = (1 if left_ else -1), (-1 if back else 1)
             cu, su = math.cos(st['ang']), math.sin(st['ang'])
             fu, fv = cu * ix + su * iy < 0, -su * ix + cu * iy < 0
-            blocks = [(st['L'] - ux - uw if fu else ux, st['W'] - uy - uh if fv else uy, uw, uh)
-                      for ux, uy, uw, uh in st['blocks']]
-            c = max(pm, gap)                    # a cut-away edge is a sheet edge: the edge margin (at least the spacing)
-            for ux, uy, uw, uh in coarse([(ux - c, uy - c, uw + 2 * c, uh + 2 * c) for ux, uy, uw, uh in blocks]):
-                fb.cut(ux - pm + gap + D, uy - pm + gap + D, uw - gap, uh - gap)   # a board at p (from pm - D + p) keeps c
-            fb.meta = (st, fu, fv)
-            firsts.append(fb)
+            pcs.append((st, fu, fv))
+            if st['L'] <= 2 * pm or st['W'] <= 2 * pm:
+                small.append(st['name'])
+                continue
+            firsts.append(piece_bin(st, fu, fv, pm, gap, D))
         if small:
             notes.append('%s: smaller than %s mm edge margins, not used.' % (
                 ('Your sheet "%s"' if one else 'Your pieces %s') % _short(small), _mm(pm)))
@@ -757,11 +1195,25 @@ def arrange(flats, o, x0, y0, labels=None):
                     big += 1
             if big:
                 notes.append('%s mm: %d board%s with finger joints too big for %s mm round %s on the sheet: the normal '
-                             'spacing' % (_mm(t), big, '' if big == 1 else 's', _mm(FINGER_GAP), 'it' if big == 1 else 'them'))
+                             'spacing' % (_mm(t), big, '' if big == 1 else 's', _mm(fgap), 'it' if big == 1 else 'them'))
         # in packing terms a board at p lies at margin + p and needs the spacing after it: the used area
         # starts one margin earlier and reaches one spacing further
         pb = (blk[0] - m + D, blk[1] - m + D, blk[2] + gap, blk[3] + gap) if tmm == blk_t and sheet else None
         bins, left = pack(parts, offs, sheet_t, o['rotate'], pb, firsts or None, ins)
+        sizes = {i: (w, h) for i, w, h in groups[tmm]}
+        if firsts and (left or any(b.key != 'mine' for b in bins)):     # try harder on your pieces
+            pp = {p[0]: p for p in parts}
+            rp = lambda ids: pack([pp[i] for i in ids], offs, sheet_t, o['rotate'], pb, None, ins)
+            sub = _Budget(int(bud.left * 0.6), end=bud.end) if only else _Budget(bud.left, end=bud.end)   # the rest: tip
+            n0 = sub.left
+            bins, left, better = harder(firsts, bins, left, sizes, dd, D, gap, o['rotate'], sub, only, rp)
+            bud.left -= n0 - max(sub.left, 0)
+            bud.cut = bud.cut or sub.cut
+            if better and nm and o.get('fit') != 'live':
+                nm.log('lay flat: tried harder on your pieces, %s mm: %d left over now' % (_mm(t), len(left)))
+        tip = ''
+        if only and left and firsts:            # what would make them all fit
+            tip = fit_tip(pcs, bins, left, sizes, flats, dd, gap, pm, o, bud)
         me, mp = m - D, pm - D                  # where the packer's frame starts on a sheet / on your piece
         x, rowh, n_off, used, total = x0, 0.0, 0, 0.0, 0.0
         mine = [b for b in bins if b.key == 'mine']
@@ -877,13 +1329,17 @@ def arrange(flats, o, x0, y0, labels=None):
                 else:
                     r = 'too big for your %s mm pieces (%s mm edge margin, %s mm spacing)' % (_mm(t), _mm(pm), _mm(gap))
                 why.setdefault(('%s x %s mm' % (_mm(max(w, h)), _mm(min(w, h))), r), []).append(nm_(pid))
-            notes.append('Not placed (only your pieces), %s mm: %s' % (_mm(t), '; '.join(
-                '%s (%s): %s' % (', '.join(ns), sz, r) for (sz, r), ns in why.items())))
+            notes.append('Not placed (only your pieces), %s mm: %s%s' % (_mm(t), '; '.join(
+                '%s (%s): %s' % (', '.join(ns), sz, r) for (sz, r), ns in why.items()), ('. ' + tip) if tip else ''))
+        live.append({'t': t, 'n': len(parts) - len(left), 'of': len(parts), 'where': what or 'no sheet',
+                     'pct': round(100 * used / total) if total else None, 'left': [nm_(i) for i in left],
+                     'only': only, 'tip': tip})
         nf = sum(1 for i, _, _ in groups[tmm] if i in dd and i not in left)    # beside the sheets: plain spacing
         if nf:
             notes.append('%s mm: %d board%s with finger joints got at least %s mm round %s, so the notch waste stays '
-                         'attached' % (_mm(t), nf, '' if nf == 1 else 's', _mm(FINGER_GAP), 'it' if nf == 1 else 'them'))
+                         'attached' % (_mm(t), nf, '' if nf == 1 else 's', _mm(fgap), 'it' if nf == 1 else 'them'))
         y += rowh + ROW_GAP
+    o['_cut'] = bud.cut                     # the steps ran out: a longer search (OK) might do better
     return sheets, notes
 
 
@@ -997,6 +1453,7 @@ def sources(cf):
 
 
 MAX_WATCH = 64
+LAST_UNWATCHED = []                     # the parameters the last watch() could not watch (over MAX_WATCH)
 
 
 def roots(des, names):
@@ -1062,21 +1519,68 @@ def watch(cfi, bodies):
             except Exception:
                 continue
             names += [(cf.parameters.item(i).name, cf.parameters.item(i).unit) for i in range(cf.parameters.count)]
-    names = roots(des, names)
-    nw, done = 0, set()
+    names = watch_order(des, roots(des, names))
+    nw, done, dropped = 0, set(), []
     for n, u in names:
         if n in done or not n:
             continue
         done.add(n)
         if nw >= MAX_WATCH:
-            nm.log('flat: more than %d parameters to watch, %s not watched' % (MAX_WATCH, n))
-            break
+            dropped.append(n)               # 22 Dec 2026: every one named (was: the first, then a silent break)
+            continue
         try:
             cfi.addCustomParameter('w%d' % nw, 'watch %s' % n, VI(n), u, False)
             nw += 1
         except Exception as e:
             nm.log('flat: watch %s skipped: %s' % (n, e))
+    del LAST_UNWATCHED[:]
+    LAST_UNWATCHED.extend(dropped)
+    if dropped:
+        nm.log('flat: more than %d parameters to watch, %d not watched (a change to them does not update the flat '
+               'copies): %s' % (MAX_WATCH, len(dropped), ', '.join(dropped)))
     return nw
+
+
+def watch_order(des, names):
+    """The watch candidates with your user parameters first (22 Dec 2026), the rest in their own order: when there are
+    more than MAX_WATCH, the ones dropped are model / joint parameters, not the sizes you type in Change Parameters
+    (drawer_w, nmj_gap ...), which drive every board. Same set, same limit: only which ones fall off changes."""
+    try:
+        up = des.userParameters
+        mine = []
+        for n, u in names:
+            try:
+                mine.append(up.itemByName(n) is not None)
+            except Exception:
+                mine.append(False)
+    except Exception:
+        return list(names)
+    return [nu for nu, m in zip(names, mine) if m] + [nu for nu, m in zip(names, mine) if not m]
+
+
+def store_unwatched(cf, dropped):
+    """Writes how many (and which) parameters the flat feature could not watch onto it (attributes 'unwatched' and
+    'unwatched_names', group ATTR), so NM Sheet Setup's pre-flight check can refuse to post from a flat that may
+    not follow its boards. Never stops Lay Flat."""
+    try:
+        for k, v in (('unwatched', str(len(dropped))), ('unwatched_names', json.dumps(list(dropped)))):
+            a = cf.attributes.itemByName(ATTR, k)
+            if a:
+                a.value = v
+            else:
+                cf.attributes.add(ATTR, k, v)
+    except Exception:
+        nm.log('flat: unwatched count not stored on %s:\n%s' % (cf.name, traceback.format_exc()))
+
+
+def unwatched(cf):
+    """The number of parameters the flat feature does not watch (store_unwatched); None for a flat made before
+    22 Dec 2026 (not recorded)."""
+    try:
+        a = cf.attributes.itemByName(ATTR, 'unwatched')
+        return int(a.value) if a else None
+    except Exception:
+        return None
 
 
 def nest_options(cf):
@@ -1091,7 +1595,8 @@ def nest_options(cf):
     out = {'gap': P('gap').value, 'margin': P('margin').value, 'sl': P('sl').value, 'sw': P('sw').value,
            'rotate': bool(o.get('rotate')), 'offcuts': parse_offcuts(o.get('offcuts', '')),
            'corner': coerce({'corner': o.get('corner', 0)})['corner'],
-           'only': bool(o.get('only')), 'named': 'stock_names' in o, 'pmargin': None}
+           'only': bool(o.get('only')), 'named': 'stock_names' in o, 'pmargin': None,
+           'bit': coerce({'bit': o.get('bit', DEFAULTS['bit'])})['bit']}
     if o.get('pmargin'):                        # flats made before 13 Dec 2026: the sheet margin on your sheet too
         try:
             out['pmargin'] = nm.design().unitsManager.evaluateExpression(str(o['pmargin']), 'mm')
@@ -1260,9 +1765,17 @@ def name_copies(copies, bodies, wires_only=False):
     import nm_engrave as ne
     pairs = pair_names(bodies)
     if not wires_only:
+        try:                                    # 21 Dec 2026: "Front [middle]" instead of Fusion's "Front (1)"
+            import nm_names
+            labels = nm_names.copy_names(bodies, pairs)
+        except Exception:
+            labels = {}
         for i, (c, b) in enumerate(zip(copies, bodies)):
             if i not in pairs:
-                c.name = b.name                 # the boards first: their numbers are known before the wires
+                try:
+                    c.name = labels.get(i, b.name)   # the boards first: their numbers are known before the wires
+                except Exception:
+                    c.name = b.name
     for i, j in sorted(pairs.items()):
         sfx = ne.wire_suffix(bodies[i].name)
         want = copies[j].name + sfx if sfx else bodies[i].name
@@ -1308,7 +1821,7 @@ def make_flat(bodies, name, gap='20 mm', dx=None, o=None, stock=None):
         nest = {'gap': ev(o['gap']), 'margin': ev(o['margin']), 'sl': ev(o['sl']), 'sw': ev(o['sw']),
                 'rotate': bool(o['rotate']), 'offcuts': parse_offcuts(o['offcuts']), 'corner': int(o['corner']),
                 'only': bool(o['only']), 'named': True, 'pmargin': ev(o['pmargin']) if stocks else None,
-                'stocks': [sheet_shape(s) for s in stocks]}
+                'stocks': [sheet_shape(s) for s in stocks], 'bit': int(o.get('bit', DEFAULTS['bit']))}
     flats, sheets, notes = lay(bodies, ev(o['gap']), ev(dx) if dx else 0.0, nest)
     bf = feats.baseFeatures.add()
     bf.startEdit()
@@ -1334,6 +1847,7 @@ def make_flat(bodies, name, gap='20 mm', dx=None, o=None, stock=None):
                                              stock_name=stocks[0].name if stocks else '',
                                              stock_names=[s.name for s in stocks])))
     cv.addOrSetValue('vis', str(show))
+    store_unwatched(cf, list(LAST_UNWATCHED))
     nm.log('flat %s: %d boards, %d watched parameters%s%s' % (name, len(bodies), nw, ', nested' if nest else '',
                                                              ', starts on %s' % ', '.join(s.name for s in stocks)
                                                              if stocks else ''))
@@ -1350,7 +1864,8 @@ class Compute(adsk.fusion.CustomFeatureEventHandler):
             st = args.computeStatus.statusMessages
             bodies = sources(cf)
             if any(b is None for b in bodies):
-                st.addWarning('NMF_LOST', 'A board this flat copy follows is gone; its copy is kept as it was.')
+                nm.log('%s: a board this flat copy follows is gone; its copy is kept as it was' % cf.name)
+                st.addWarning('FEATURE_REFERENCE_LOST', '')      # Fusion shows only its own IDs: 'Reference is lost'
                 return
             if nm.fparam(cf, 'rev') is not None:
                 try:
@@ -1364,12 +1879,18 @@ class Compute(adsk.fusion.CustomFeatureEventHandler):
             nest = nest_options(cf)
             if nest:
                 nest['stocks'], warns = stocks_of(cf)
-                for w in warns:
-                    st.addWarning('NMF_STOCK', w)
+                stock_warn = list(warns)
             flats, sheets, notes = lay(bodies, cf.parameters.itemById('gap').value, sh.value if sh else 0.0, nest)
-            for n_ in notes:
-                if n_.startswith(('Your sheet', 'Your piece', 'Not placed')):
-                    st.addWarning('NMF_STOCK', n_)
+            stock_warn = (stock_warn if nest else []) + [n_ for n_ in notes
+                                                         if n_.startswith(('Your sheet', 'Your piece', 'Not placed'))]
+            unw = unwatched(cf) or 0                # 22 Dec 2026: parameters over the watch limit -> warning too
+            if unw:
+                nm.log('%s: %d parameters not watched (over %d): a change to them does not update these copies; '
+                       're-run Lay Flat or split it' % (cf.name, unw, MAX_WATCH))
+            if stock_warn or unw:                   # one predefined warning; the text in the log and the dialog notes
+                for w in stock_warn:
+                    nm.log('%s: %s' % (cf.name, w))
+                st.addWarning('API_COMPUTE_WARNING', '')
             n = len(flats)
             bf.startEdit()
             try:
@@ -1428,7 +1949,7 @@ class Compute(adsk.fusion.CustomFeatureEventHandler):
         except Exception:
             nm.log('flat compute failed:\n' + traceback.format_exc())
             try:
-                args.computeStatus.statusMessages.addError('NMF_ERR', traceback.format_exc().strip().splitlines()[-1])
+                args.computeStatus.statusMessages.addError('Feature_Compute_Error', '')   # 'Compute Failed'; text in the log
             except Exception:
                 pass
 
@@ -1488,8 +2009,8 @@ TIPS = {
               'The sheets lie as on the machine: width left to right (X), length front to back (Y), next to the '
               'model.',
     'gap': 'Space between the boards. Nested: set by the bit (its diameter + %g mm); type a value for your own '
-           'minimum distance. Boards with finger joints get at least %g mm around them so the notch waste stays '
-           'attached.' % (BIT_EXTRA, FINGER_GAP * 10),
+           'minimum distance. Boards with finger joints get at least %g mm around them (2 x the bit + %g mm with a '
+           'bigger bit) so the notch waste stays attached.' % (BIT_EXTRA, FINGER_GAP * 10, FINGER_WEB * 10),
     'bit': 'The bit that cuts the boards out: the spacing becomes its diameter + %g mm, so it fits between '
            'neighbours. Minimum distance: type the spacing yourself.' % BIT_EXTRA,
     'stock': 'Optional: your own pieces to fill first (make them with NM Sheet Stock, or pick any flat solids '
@@ -1501,8 +2022,10 @@ TIPS = {
              'later and the boards move. More boards than fit: new sheets as usual (or tick Only my pieces).',
     'usestock': 'Fill your own pieces first (the ones picked when this Lay Flat was made). Off: new sheets only. '
                 'To start on other pieces, make a new Lay Flat.',
-    'only': 'No new sheets: the boards go on your own pieces (and the leftovers listed below) only. Boards that do '
-            'not fit are put beside them and named in the note, with the reason (too big, or no room left).',
+    'only': 'No new sheets: the boards go on your own pieces (and the leftovers listed below) only. When boards are '
+            'left over, Lay Flat searches harder (every order and turn). Boards that still do not fit are put beside '
+            'them and named in the note, with the reason (too big, or no room left) and the smallest single change '
+            'that fits them all (edge margin, spacing or turning).',
     'pmargin': 'Kept free between the edges of your own pieces and the boards (and round what you cut away from '
                'them). Smaller than the sheet edge margin, so narrow pieces (a 4 in strip) still take boards; hold '
                'them with tape or brads. The bit cuts outside the boards: the strip left is this minus the bit '
@@ -1518,6 +2041,11 @@ TIPS = {
                'strip across the far end. Front = low Y = the ViewCube FRONT = the edge nearest you at the machine. '
                'Parts cut away from your start sheet are kept free; the rows go round them.'),
     'rotate': 'Allow turning boards 90 degrees on the sheet. Fits more, but the grain then runs across those boards.',
+    'names': ('Every board without an engraved name gets one (its name, or "<component> <board>" when two components '
+              'have a board of that name), on the face that goes up, at least 3 mm from every edge and cut-out, like NM '
+              'Drawer\'s names. Boards with no room are named in a message. The names are added to the boards\' '
+              'components (a "Part names (Lay Flat)" item each), so they move with their board.'),
+    'nameh': 'Height of the engraved letters (NM Drawer uses 6.35 mm = 1/4 in).',
     'offcuts': 'Leftover pieces you have, used before new sheets: length x width, or length x width x thickness '
                '(length front to back, along the grain), '
                'separated by ; (e.g. 600 x 900; 450 x 1200 x 18). Plain numbers are mm; 24 in x 30 in works too. '
@@ -1563,6 +2091,9 @@ def add_inputs(inputs, o, pick=True, stock_name=None, n_stock=1):
     inputs.addBoolValueInput('rotate', 'Turn boards 90°', True, '', bool(o['rotate']))
     inputs.addStringValueInput('offcuts', 'Leftovers first', o['offcuts'])
     inputs.addBoolValueInput('showsheets', 'Show sheets', True, '', bool(o.get('showsheets')))
+    if pick:                                    # 21 Dec 2026: names are added when the flat is made, not on Edit
+        inputs.addBoolValueInput('names', 'Name every board', True, '', bool(o.get('names')))
+        inputs.addValueInput('nameh', 'Name height', 'mm', VI(o.get('nameh') or DEFAULTS['nameh']))
     for k, tip in TIPS.items():
         it = inputs.itemById(k)
         if it:
@@ -1580,6 +2111,12 @@ def show(inputs):
     st, us, on = inputs.itemById('stock'), inputs.itemById('usestock'), inputs.itemById('only')
     mine = bool(st.selectionCount) if st else bool(us and us.value)      # your pieces in use
     _vis(inputs.itemById('pmargin'), nest and mine)
+    lv = inputs.itemById('live')
+    if lv:
+        _vis(lv, nest)
+    nt, nh = inputs.itemById('names'), inputs.itemById('nameh')
+    if nt and nh:
+        _vis(nh, nt.value)
     new = nest and not (on and on.value)        # Only my pieces: no new sheets, their size does not matter
     _vis(inputs.itemById('sheet'), new)
     for k in ('sl', 'sw'):
@@ -1588,11 +2125,14 @@ def show(inputs):
 
 def read(inputs):
     it = inputs.itemById
-    return {'gap': it('gap').expression, 'layout': it('layout').selectedItem.index,
+    o = {'gap': it('gap').expression, 'layout': it('layout').selectedItem.index,
             'sheet': it('sheet').selectedItem.index, 'sl': it('sl').expression, 'sw': it('sw').expression,
             'margin': it('margin').expression, 'rotate': it('rotate').value, 'offcuts': it('offcuts').value.strip(),
             'bit': it('bit').selectedItem.index, 'showsheets': it('showsheets').value,
             'corner': it('corner').selectedItem.index, 'only': it('only').value, 'pmargin': it('pmargin').expression}
+    if it('names') and it('nameh'):             # Name every board (new Lay Flat only, 21 Dec 2026)
+        o['names'], o['nameh'] = it('names').value, it('nameh').expression
+    return o
 
 
 def _skip(o):
@@ -1745,6 +2285,8 @@ class Changed(adsk.core.InputChangedEventHandler):
                     inputs.itemById('sl').expression = SHEETS[i][1]
                     inputs.itemById('sw').expression = SHEETS[i][2]
             show(inputs)
+            _live['typing'] = args.input.objectType in (adsk.core.ValueCommandInput.classType(),
+                                                        adsk.core.StringValueCommandInput.classType())
         except Exception:
             nm.log('lay flat dialog:\n' + traceback.format_exc())
 
@@ -1755,12 +2297,194 @@ class Validate(adsk.core.ValidateInputsEventHandler):
             inputs = args.inputs
             if inputs.itemById('layout') is None:
                 return
-            args.areInputsValid = not problems(read(inputs))
+            bad = problems(read(inputs))
+            args.areInputsValid = not bad
+            live_soon(inputs, bad)
         except Exception:
             pass
 
 
+# ----------------------------------------------------------------------------------------------- "With these settings"
+# A line in the Lay Flat dialogs (new and Edit) with what OK would give: the same lay() + arrange() on the boards as
+# they are now (temporary copies, the model is not changed), the harder search with FIT_LIVE steps. Worked out when
+# a setting changes; while typing in a size box only QUIET seconds after the last key (each new text redraws the
+# dialog and moves the typing cursor), as NM Small Box does.
+LIVE_EVENT = 'nmjLayFlatLive'
+QUIET = 1.0
+_live = {}                                  # cf (Edit) or None, inputs, last key, timer, typing, ok (event works)
+
+
+def live_line(o):
+    """The line from what arrange() left in o ('_live', '_cut'): '6 of 6 boards on your piece x-no1, 52 % used',
+    'Lid not placed - fits with Edge margin on my pieces 10 mm'. One line per thickness when there are more."""
+    recs = o.get('_live') or []
+    lines = []
+    for r in recs:
+        pre = '%s mm: ' % _mm(r['t']) if len(recs) > 1 else ''
+        if not r['left']:
+            lines.append('%s%d of %d boards on %s%s' % (pre, r['n'], r['of'], r['where'],
+                                                         ', %d %% used' % r['pct'] if r['pct'] is not None else ''))
+            continue
+        names = ', '.join(r['left'][:3]) + (' and %d more' % (len(r['left']) - 3) if len(r['left']) > 3 else '')
+        if not r['only']:
+            lines.append('%s%s too big for the sheet' % (pre, names))
+            continue
+        tip = r.get('tip') or ''
+        if ' fit with ' in tip:
+            how = ' \u2014 fits with ' + tip.split(' fit with ', 1)[1].rstrip('.')
+        elif tip:
+            how = ' \u2014 no single change found that fits'
+        else:
+            how = ''
+        lines.append('%s%s not placed (%d of %d on %s)%s' % (pre, names, r['n'], r['of'], r['where'], how))
+    if o.get('_cut') and any(r['left'] or 'sheet' in r['where'] for r in recs):
+        lines.append('OK tries harder.')
+    return '<br>'.join(lines)
+
+
+def _live_key(inputs):
+    """What the line depends on: the settings and the picks (same key: no new work)."""
+    o = read(inputs)
+    picks = []
+    for k in ('bodies', 'stock'):
+        it = inputs.itemById(k)
+        if it:
+            picks.append([getattr(it.selection(i).entity, 'entityToken', '') for i in range(it.selectionCount)])
+    us = inputs.itemById('usestock')
+    return json.dumps([o, picks, bool(us.value) if us else None], sort_keys=True, default=str)
+
+
+def live_soon(inputs, bad=None):
+    """Validate: the line at once, or (typing, the event works) QUIET seconds after the last key."""
+    lv = inputs.itemById('live')
+    if lv is None or not lv.isVisible:
+        return
+    if bad:
+        _text(lv, 'Fix the settings first: ' + bad[0])
+        _live['key'] = None
+        return
+    try:
+        key = _live_key(inputs)
+    except Exception:
+        key = None
+    if key is not None and key == _live.get('key'):
+        return
+    _live['inputs'] = inputs
+    t = _live.pop('timer', None)
+    if t:
+        t.cancel()
+    if _live.get('typing') and _live.get('ok'):
+        import threading
+
+        def fire():
+            try:
+                nm.app.fireCustomEvent(LIVE_EVENT, '')
+            except Exception:
+                _live['ok'] = False
+        t = threading.Timer(QUIET, fire)
+        t.daemon = True
+        _live['timer'] = t
+        t.start()
+        return
+    live_now(inputs, key)
+
+
+def live_now(inputs, key=None):
+    lv = inputs.itemById('live')
+    if lv is None:
+        return
+    t0 = time.perf_counter()
+    try:
+        txt = live_text(inputs)
+    except Exception:
+        nm.log('lay flat live line:\n' + traceback.format_exc())
+        txt = 'Could not work it out now (OK still works).'
+    _live['key'] = key
+    _text(lv, txt)
+    dt = time.perf_counter() - t0
+    if dt > 0.5:
+        nm.log('lay flat live line took %.2f s' % dt)
+
+
+def live_text(inputs):
+    """The settings in the dialog nested on the boards as they are now: the line (or why there is none)."""
+    o = read(inputs)
+    if not o['layout']:
+        return ''
+    um = nm.design().unitsManager
+    ev = lambda e: um.evaluateExpression(e, 'mm')
+    cf = _live.get('cf')
+    shapes, warn, dx, extra = [], [], 0.0, {}
+    if cf is not None:                          # Edit: the boards and pieces this Lay Flat follows
+        bodies = sources(cf)
+        if not bodies or any(b is None for b in bodies):
+            return 'A board this Lay Flat follows is gone.'
+        sh = nm.fparam(cf, 'dx')
+        dx = sh.value if sh else 0.0
+        us = inputs.itemById('usestock')
+        if us is not None and us.value:
+            for b in stock_bodies(cf):
+                if b is None:
+                    continue
+                try:
+                    shapes.append(sheet_shape(b))
+                except ValueError as e:
+                    warn.append(str(e))
+        for k in BLOCK_KEYS:
+            p = nm.fparam(cf, k)
+            extra[k] = p.value if p is not None else 0.0
+        try:
+            extra['named'] = 'stock_names' in json.loads(cf.customNamedValues.value('nest'))
+        except Exception:
+            extra['named'] = True
+    else:                                       # new: what is picked
+        ss, sel = inputs.itemById('stock'), inputs.itemById('bodies')
+        stocks = picked_pieces([ss.selection(i).entity for i in range(ss.selectionCount)]) if ss else []
+        bodies = picked_bodies([sel.selection(i).entity for i in range(sel.selectionCount)], stocks) if sel else []
+        if not bodies:
+            return 'Pick the boards to see where they go.'
+        for b in stocks:
+            try:
+                shapes.append(sheet_shape(b))
+            except ValueError as e:
+                warn.append(str(e))
+        extra['named'] = True
+    if o['only'] and not shapes and not o['offcuts']:
+        return 'Only my pieces is ticked, but no pieces are in use.'
+    nest = dict(extra, gap=ev(o['gap']), margin=ev(o['margin']), sl=ev(o['sl']), sw=ev(o['sw']),
+                rotate=bool(o['rotate']), offcuts=parse_offcuts(o['offcuts']), corner=int(o['corner']),
+                only=bool(o['only']), pmargin=ev(o['pmargin']) if shapes else None, stocks=shapes,
+                bit=int(o['bit']), fit='live')
+    lay(bodies, nest['gap'], dx, nest)
+    return '<br>'.join(warn + [live_line(nest)])
+
+
+class LiveLater(adsk.core.CustomEventHandler):
+    def notify(self, args):
+        try:
+            inputs = _live.get('inputs')
+            if inputs is not None:
+                live_now(inputs, _live_key(inputs))
+        except Exception:
+            pass                                # the dialog is gone
+
+
 # ----------------------------------------------------------------------------------------------- commands
+def _live_start(inputs, cf):
+    """The "With these settings" line (worked out by the first Validate, when the dialog opens)."""
+    t = _live.pop('timer', None)
+    if t:
+        t.cancel()
+    for k in ('inputs', 'key', 'typing'):
+        _live.pop(k, None)
+    _live['cf'] = cf
+    lv = inputs.addTextBoxCommandInput('live', 'With these settings', '', 3, True)
+    lv.tooltip = ('What OK gives with the settings as they are now: the same nesting on the boards as they are now '
+                  '(nothing in the model changes until OK). It follows every change; while you type a size, a moment '
+                  'after the last key.')
+    show(inputs)
+
+
 class MakeCreated(adsk.core.CommandCreatedEventHandler):
     def notify(self, args):
         try:
@@ -1768,6 +2492,7 @@ class MakeCreated(adsk.core.CommandCreatedEventHandler):
             cmd.isExecutedWhenPreEmpted = False      # starting another command = Cancel, not OK (an auto-OK mid-build crashed Fusion)
             cmd.setDialogInitialSize(380, 420)
             add_inputs(cmd.commandInputs, load_last())
+            _live_start(cmd.commandInputs, None)
             for ev, h in ((cmd.execute, MakeExecute()), (cmd.inputChanged, Changed()), (cmd.validateInputs, Validate())):
                 ev.add(h)
                 nm.handlers.append(h)
@@ -1803,11 +2528,26 @@ class MakeExecute(adsk.core.CommandEventHandler):
                     nm.ui.messageBox(why, 'NM Lay Flat')
                     return
             name = bodies[0].assemblyContext.component.name if bodies[0].assemblyContext else bodies[0].parentComponent.name
+            name_lines = []
+            if o.get('names'):                      # Name every board (21 Dec 2026): wires on the boards first, so
+                try:                                # the flat copies them with their boards (and on every recompute)
+                    import nm_names
+                    h = nm.design().unitsManager.evaluateExpression(o.get('nameh') or DEFAULTS['nameh'], 'mm') * 10
+                    if h < 1.0:
+                        nm.ui.messageBox('Name height %s is too small (1 mm at least). No names added; the Lay Flat '
+                                         'is made without them.' % o.get('nameh'), 'NM Lay Flat')
+                    else:
+                        bodies, name_lines = nm_names.add_names(bodies, h, nm.log)
+                except Exception:
+                    nm.log('lay flat: names not added:\n' + traceback.format_exc())
+                    name_lines = ['Names were not added (error, see the log): the Lay Flat is made without them.']
             make_flat(bodies, name, o=o, stock=stocks or None)
             left = [n for n in LAST_NOTES if n.startswith('Not placed')]
             if left:                                # Only my pieces: say at once which boards did not fit
                 nm.ui.messageBox('\n\n'.join(left) + '\n\nThey lie beside your pieces. Double-click the NM Flat '
                                  'feature to change the settings.', 'NM Lay Flat')
+            if any(not ln.startswith('Names: ') for ln in name_lines):     # a board without room: say which
+                nm.ui.messageBox('\n'.join(name_lines), 'NM Lay Flat: names')
         except Exception:
             nm.log('lay flat failed:\n' + traceback.format_exc())
             nm.ui.messageBox('NM Lay Flat failed:\n' + traceback.format_exc())
@@ -1851,6 +2591,7 @@ class EditCreated(adsk.core.CommandCreatedEventHandler):
                                      'Parameters (this feature: bw, bh, bx, by, bt), or set bw to 0.']
                 if notes:
                     inputs.addTextBoxCommandInput('note', 'Now', '<br>'.join(notes), max(2, len(notes) + 1), True)
+                _live_start(inputs, cf)
                 for ev, h in ((cmd.inputChanged, Changed()), (cmd.validateInputs, Validate())):
                     ev.add(h)
                     nm.handlers.append(h)
@@ -1905,6 +2646,12 @@ class EditExecute(adsk.core.CommandEventHandler):
 # length / width / thickness. They become "<name>-no1", "<name>-no2" ...: each a body in a component of that name, in
 # one component "Sheet stock <name>", in a row behind the model. Each piece's component origin is its front-left-bottom
 # corner (XY0 in NM Sheet Setup); its sizes are sketch dimensions and the extrude distance (Change Parameters).
+# Edit afterwards (15 Dec 2026): a timeline item "NM Sheet Stock <name>" (custom feature STOCK_FEAT holding an empty
+# base feature, in the Sheet stock component, like NM Drawer's edit item: a custom feature cannot group the pieces'
+# own sketches / extrudes, they live in other components) holds the rows. Double-click it, right-click a piece >
+# Edit NM Sheet Stock, or select the stock / a piece and click NM Sheet Stock: the same table, read back from the
+# sketch dimensions and extrudes. OK changes sizes in place (modifyParameters), adds pieces after the others,
+# deletes pieces no Lay Flat starts on, renames when no Lay Flat starts on them (apply_stock_edit / plan_stock_edit).
 MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
 UNIT_CM = {'mm': 0.1, 'cm': 1.0, 'm': 100.0, 'in': 2.54, 'inch': 2.54, '"': 2.54, 'ft': 30.48, "'": 30.48}
 QUICK_PICK = 'Type the sizes in the table'
@@ -2059,6 +2806,133 @@ def row_layout(sizes, x0, y0, gap=PIECE_GAP):
     return out
 
 
+# --- editing a Sheet stock afterwards (15 Dec 2026): the parts without Fusion, so they can be tested offline
+def stock_base(comp_name):
+    """'Sheet stock offcut-13Dec' -> 'offcut-13Dec' (a ' (2)' Fusion added for a used name dropped); '' for the
+    one-sheet 'Sheet stock' (older kind) or another name."""
+    t = re.sub(r'\s+\(\d+\)$', '', (comp_name or '').strip())
+    if not t.startswith(STOCK_COMP + ' '):
+        return ''
+    return t[len(STOCK_COMP) + 1:].strip()
+
+
+def piece_label(base, name):
+    """What the table's No. column shows for a piece: 'no3' for '<base>-no3', else the whole name."""
+    if base and name and name.startswith(base + '-no') and name[len(base) + 3:].isdigit():
+        return name[len(base) + 1:]
+    return name
+
+
+def renamed(name, old, new):
+    """'<old>-noN' -> '<new>-noN'; any other name stays."""
+    if old and name and name.startswith(old + '-no') and name[len(old) + 3:].isdigit():
+        return new + name[len(old):]
+    return name
+
+
+def _same_size(a, b, ev):
+    """Two size expressions give the same size ('16.5 in' and '419.1 mm'): (same, b could be read)."""
+    if (a or '').strip() == (b or '').strip():
+        return True
+    try:
+        return abs(ev(a) - ev(b)) < SIZE_TOL
+    except Exception:
+        return False
+
+
+def _flat_list(names):
+    return ', '.join('"%s"' % n for n in sorted(set(names)))
+
+
+def plan_stock_edit(old, rows, base_old, base_new, used, others, ev, single=False):
+    """What OK in the edit dialog will do. old: the stock's pieces now, [{'key', 'rows': [L, W, T], 'dims': bool}]
+    (key = the piece's component name; dims False = its sketch has no size dimensions). rows: the table,
+    [[L, W, T, key]] (key '' = a new row). used: {key: [names of the Lay Flats that start on that piece]}.
+    others: names already taken in the design outside this stock (pieces, components). ev: expression -> cm.
+    single: the one-sheet "Sheet stock" of before 13 Dec 2026 (no piece components: sizes only).
+    Returns {'resize': [(key, column 0..2, expression)], 'add': [[L, W, T]], 'add_names': [...], 'delete': [keys],
+    'rename': bool, 'base': the name the pieces have after OK, 'names': {key: name after OK}, 'errors': [...],
+    'notes': [...]}."""
+    by = {p['key']: p for p in old}
+    seen, kept, add = set(), [], []
+    for r in rows:
+        k = r[3] if len(r) > 3 else ''
+        if k and k in by and k not in seen:
+            seen.add(k)
+            kept.append((k, r))
+        else:
+            add.append([r[0], r[1], r[2]])
+    delete = [p['key'] for p in old if p['key'] not in seen]
+    errors, notes = [], []
+    lab = lambda k: piece_label(base_old, k)
+    flats = sorted(set(f for k in by for f in used.get(k, [])))
+    if single and (add or delete or base_new != base_old):
+        errors.append('This is a one-sheet Sheet stock (older kind): only its sizes can be changed here. '
+                      'Make a new NM Sheet Stock for more pieces.')
+    for k in delete:
+        if used.get(k):
+            errors.append('Piece %s cannot be deleted: Lay Flat %s starts on it. Delete that Lay Flat first, or '
+                          'keep the row.' % (lab(k), _flat_list(used[k])))
+    resize, what = [], ('length', 'width', 'thickness')
+    for k, r in kept:
+        for c in range(3):
+            if not _same_size(by[k]['rows'][c], r[c], ev):
+                if c < 2 and not by[k].get('dims', True):
+                    errors.append('Piece %s: its sketch has no %s dimension, so its size cannot be changed here. '
+                                  'Change it in the sketch "Sheet outline".' % (lab(k), what[c]))
+                    continue
+                resize.append((k, c, r[c]))
+    rename = bool(base_new) and base_new != base_old and not single
+    if rename and flats:
+        notes.append('The name stays "%s": Lay Flat %s starts on these pieces (and NM Sheet Setup names its '
+                     'setups after them).' % (base_old, _flat_list(flats)))
+        rename = False
+    if rename and not base_old:
+        rename = False
+    names = {k: (renamed(k, base_old, base_new) if rename else k) for k, _ in kept}
+    if rename:
+        clash = sorted(n for n in names.values() if n in others)
+        if clash or ('%s %s' % (STOCK_COMP, base_new)) in others:
+            errors.append('The name "%s" is already used in this design (%s): pick another name.' % (
+                base_new, clash[0] if clash else '%s %s' % (STOCK_COMP, base_new)))
+    base = base_new if rename else base_old
+    add_names = piece_names(base, len(add), set(others) | set(names.values())) if add else []
+    resized = set(k for k, _, _ in resize)
+    moved = sorted(set(f for k in resized for f in used.get(k, [])))
+    if moved and not errors:
+        notes.append('Lay Flat %s nests again on the new sizes.' % _flat_list(moved))
+    return {'resize': resize, 'add': add, 'add_names': add_names, 'delete': delete, 'rename': rename, 'base': base,
+            'names': names, 'errors': errors, 'notes': notes}
+
+
+def edit_summary(plan, base_old=''):
+    """One line: what OK changes ('No changes yet.' when nothing)."""
+    lab = lambda k: piece_label(base_old, k)
+    parts = []
+    resized = []
+    for k, _, _ in plan['resize']:
+        if k not in resized:
+            resized.append(k)
+    if resized:
+        parts.append('new size for %s' % ', '.join(lab(k) for k in resized))
+    if plan['add_names']:
+        ns = plan['add_names']
+        parts.append('adds %s' % (ns[0] if len(ns) == 1 else '%s ... %s' % (ns[0], ns[-1].rsplit('-', 1)[-1])))
+    if plan['delete']:
+        parts.append('deletes %s' % ', '.join(lab(k) for k in plan['delete']))
+    if plan['rename']:
+        parts.append('renames to "%s"' % plan['base'])
+    return ('OK: ' + '; '.join(parts) + '.') if parts else 'No changes yet.'
+
+
+def free_spot(pieces, sizes_now, gap=PIECE_GAP):
+    """Where a new piece goes (cm, in the Sheet stock's own space): to the right of the pieces kept, in their row.
+    pieces: [(x, y)] of the kept pieces' front-left corners; sizes_now: their widths (X) after the edit."""
+    if not pieces:
+        return 0.0, 0.0
+    return max(x + w for (x, _), w in zip(pieces, sizes_now)) + gap, min(y for _, y in pieces)
+
+
 def load_stock_last():
     """{'name', 'rows'} as NM Sheet Stock last made them (the name's date brought to today), else None."""
     try:
@@ -2165,11 +3039,12 @@ def make_stock(sl, sw, th):
     return body
 
 
-def make_pieces(name, rows, names=None):
+def make_pieces(name, rows, names=None, item=True):
     """Your pieces in one go. rows: [(length front to back (Y), width left to right (X), thickness)] as expressions
     ('16.5 in', '406 mm'; plain numbers mm). A component "Sheet stock <name>" behind the model holds one component
     per piece, "<name>-noN" (numbered on after pieces of that name already there), each with one body of the same
     name, its origin = the piece's front-left-bottom corner; in a row along X in table order, PIECE_GAP apart.
+    item: also the timeline item "NM Sheet Stock <name>" (15 Dec 2026; double-click it to edit the stock).
     Returns the bodies (root-context proxies), in order."""
     des = nm.design()
     um = des.unitsManager
@@ -2180,25 +3055,368 @@ def make_pieces(name, rows, names=None):
     parent = des.rootComponent.occurrences.addNewComponent(adsk.core.Matrix3D.create())
     _name_comp(parent.component, '%s %s' % (STOCK_COMP, name))
     natives, out = [], []
-    for (sl, sw, th), (L, W, t), pn, (x, y) in zip(rows, sizes, names, row_layout(sizes, x0, y0)):
-        m = adsk.core.Matrix3D.create()
-        m.translation = adsk.core.Vector3D.create(x, y, 0)
-        occ = parent.component.occurrences.addNewComponent(m)
-        _name_comp(occ.component, pn)
-        body = _sheet_body(occ.component, sl, sw, th, L, W)
-        body.name = pn
-        try:                                    # its length (the grain) runs along its own Y: Lay Flat reads it
-            body.attributes.add(ATTR, 'grain', 'Y')     # on a square piece, where the outline cannot tell
-        except Exception as e:
-            nm.log('sheet stock: grain mark skipped on %s: %s' % (pn, e))
+    for r, s, pn, (x, y) in zip(rows, sizes, names, row_layout(sizes, x0, y0)):
+        body, proxy = _add_piece(parent, r, s, pn, x, y)
         natives.append(body)
-        try:
-            out.append(body.createForAssemblyContext(occ.createForAssemblyContext(parent)))
-        except Exception:
-            out.append(body)
+        out.append(proxy)
     _style_sheets(natives)
     nm.log('sheet stock %s: %s' % (name, stock_summary(sizes)))
+    if item:                                    # the timeline item: double-click it to edit this stock
+        try:
+            stock_record(parent.component, name, [[list(r), pn] for r, pn in zip(rows, names)])
+        except Exception:
+            nm.log('sheet stock %s: edit item not made:\n%s' % (name, traceback.format_exc()))
     return out
+
+
+def _add_piece(parent, r, s, pn, x, y):
+    """One piece in the Sheet stock occurrence parent: a component pn at (x, y) (in parent's space) with a sheet body
+    of the sizes r (expressions) / s (cm). Returns (native body, root-context proxy)."""
+    (sl, sw, th), (L, W, t) = r, s
+    m = adsk.core.Matrix3D.create()
+    m.translation = adsk.core.Vector3D.create(x, y, 0)
+    occ = parent.component.occurrences.addNewComponent(m)
+    _name_comp(occ.component, pn)
+    body = _sheet_body(occ.component, sl, sw, th, L, W)
+    body.name = pn
+    try:                                    # its length (the grain) runs along its own Y: Lay Flat reads it
+        body.attributes.add(ATTR, 'grain', 'Y')     # on a square piece, where the outline cannot tell
+    except Exception as e:
+        nm.log('sheet stock: grain mark skipped on %s: %s' % (pn, e))
+    try:
+        return body, body.createForAssemblyContext(occ.createForAssemblyContext(parent))
+    except Exception:
+        return body, body
+
+
+def stock_item(comp):
+    """The "NM Sheet Stock <name>" timeline item in a Sheet stock component, or None (stocks made before 15 Dec 2026)."""
+    try:
+        for cf in comp.features.customFeatures:
+            try:
+                if cf.definition.id == STOCK_FEAT:
+                    return cf
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None
+
+
+def stock_record(comp, name, pieces):
+    """Writes the stock's rows into its timeline item (made when missing: an empty base feature in a custom feature,
+    as NM Drawer's edit item). pieces: [[[L, W, T] expressions, piece name]]. Returns the item."""
+    cf = stock_item(comp)
+    if cf is None:
+        if stock_definition is None:
+            raise RuntimeError('the NM Sheet Stock item type is not registered')
+        feats = comp.features
+        cfi = feats.customFeatures.createInput(stock_definition)
+        bf = feats.baseFeatures.add()
+        bf.startEdit()
+        bf.finishEdit()
+        bf.name = 'Settings'
+        cfi.setStartAndEndFeatures(bf, bf)
+        cf = feats.customFeatures.add(cfi)
+    want = 'NM Sheet Stock %s' % name
+    if cf.name != want:
+        cf.name = want
+    cv = cf.customNamedValues
+    cv.addOrSetValue('name', name)
+    cv.addOrSetValue('pieces', json.dumps([{'name': n, 'rows': list(r)} for r, n in pieces]))
+    cv.addOrSetValue('v', '1')
+    return cf
+
+
+def _stock_occ(x):
+    """x if it is (an occurrence of) a Sheet stock component, else None."""
+    try:
+        return x if x.component.name.startswith(STOCK_COMP) else None
+    except Exception:
+        return None
+
+
+def _parent_occ(o):
+    """The occurrence holding occurrence o (None at the root): through the proxy path, or for a native occurrence
+    its component's first occurrence."""
+    try:
+        if o.assemblyContext:
+            return o.assemblyContext
+        root = nm.design().rootComponent
+        src = o.sourceComponent
+        if src and src != root:
+            occs = root.allOccurrencesByComponent(src)
+            return occs.item(0) if occs.count else None
+    except Exception:
+        pass
+    return None
+
+
+def stock_parent(e):
+    """The Sheet stock occurrence that e (its timeline item, the stock itself, a piece occurrence or body) belongs to,
+    or None."""
+    root = nm.design().rootComponent
+    occ = None
+    try:
+        cf = adsk.fusion.CustomFeature.cast(e)
+        if cf:
+            if cf.definition.id != STOCK_FEAT:
+                return None
+            occs = root.allOccurrencesByComponent(cf.parentComponent)
+            return occs.item(0) if occs.count else None
+        b = adsk.fusion.BRepBody.cast(e)
+        if b:
+            if b.assemblyContext:
+                occ = b.assemblyContext
+            else:
+                comp = b.parentComponent
+                if comp == root:
+                    return None
+                occs = root.allOccurrencesByComponent(comp)
+                occ = occs.item(0) if occs.count else None
+        else:
+            occ = adsk.fusion.Occurrence.cast(e)
+    except Exception:
+        return None
+    for _ in range(20):
+        if occ is None:
+            return None
+        if _stock_occ(occ):
+            return occ
+        occ = _parent_occ(occ)
+    return None
+
+
+def in_stock(e):
+    """Quick test for the right-click menu: e is a Sheet stock (or a piece, its body, or its timeline item)."""
+    try:
+        cf = adsk.fusion.CustomFeature.cast(e)
+        if cf:
+            return cf.definition.id == STOCK_FEAT
+        b = adsk.fusion.BRepBody.cast(e)
+        o = b.assemblyContext if b else adsk.fusion.Occurrence.cast(e)
+        if o:
+            return any(p.startswith(STOCK_COMP) for p in o.fullPathName.split('+'))
+        return bool(b) and b.parentComponent.name.startswith(STOCK_COMP)
+    except Exception:
+        return False
+
+
+def _piece_read(comp, occ):
+    """A piece as the edit needs it: its sizes as expressions read back from the sketch dimensions and the extrude
+    (so a change made by hand shows up), the parameters to change them, where it lies."""
+    um = nm.design().unitsManager
+    body = next((b for b in comp.bRepBodies if b.isSolid), None)
+    sk = comp.sketches.itemByName('Sheet outline') or (comp.sketches.item(0) if comp.sketches.count else None)
+    ext = None
+    for f in comp.features.extrudeFeatures:
+        if f.name == 'Sheet':
+            ext = f
+            break
+    if ext is None and comp.features.extrudeFeatures.count:
+        ext = comp.features.extrudeFeatures.item(0)
+    dl = dw = dt = None
+    if sk:
+        DO = adsk.fusion.DimensionOrientations
+        for i in range(sk.sketchDimensions.count):
+            d = adsk.fusion.SketchLinearDimension.cast(sk.sketchDimensions.item(i))
+            if not d:
+                continue
+            try:
+                if d.orientation == DO.HorizontalDimensionOrientation and dw is None:
+                    dw = d.parameter
+                elif d.orientation == DO.VerticalDimensionOrientation and dl is None:
+                    dl = d.parameter
+            except Exception:
+                continue
+    if ext:
+        try:
+            dt = adsk.fusion.DistanceExtentDefinition.cast(ext.extentOne).distance
+        except Exception:
+            dt = None
+    bb = body.boundingBox if body else None
+    box = ((bb.maxPoint.y - bb.minPoint.y), (bb.maxPoint.x - bb.minPoint.x), (bb.maxPoint.z - bb.minPoint.z)) \
+        if bb else (0.0, 0.0, 0.0)
+    rows, vals = [], []
+    for p, v in zip((dl, dw, dt), box):
+        rows.append(p.expression if p else '%s mm' % _mm(v))
+        vals.append(p.value if p else v)
+    x = y = 0.0
+    if occ is not None:
+        try:
+            t = occ.transform2.translation
+            x, y = t.x, t.y
+        except Exception:
+            pass
+    try:
+        x0, y0 = bb.minPoint.x, bb.minPoint.y           # the body's own corner (normally at its origin)
+    except Exception:
+        x0 = y0 = 0.0
+    return {'key': comp.name, 'name': body.name if body else comp.name, 'occ': occ, 'comp': comp, 'body': body,
+            'params': [dl, dw, dt], 'dims': bool(dl and dw), 'rows': rows, 'vals': vals,
+            'x': x + x0, 'y': y + y0}
+
+
+def read_stock(parent):
+    """A Sheet stock occurrence -> {'occ', 'comp', 'base', 'single', 'item', 'pieces'}: pieces in name order
+    (no1, no2 ... no10). A stock made before 15 Dec 2026 has no item: everything is read from its components."""
+    comp = parent.component
+    item = stock_item(comp)
+    base = ''
+    if item:
+        try:
+            base = item.customNamedValues.value('name') or ''
+        except Exception:
+            base = ''
+    base = base or stock_base(comp.name)
+    kids = [comp.occurrences.item(i) for i in range(comp.occurrences.count)]
+    single = not kids and any(b.isSolid for b in comp.bRepBodies)
+    if single:                                  # NM Lay Flat's one start sheet of before 13 Dec 2026
+        pieces = [_piece_read(comp, None)]
+        pieces[0]['key'] = pieces[0]['name']
+        base = clean_name(comp.name)
+    else:
+        pieces = sorted((_piece_read(o.component, o) for o in kids), key=lambda p: _natural(p['key']))
+    return {'occ': parent, 'comp': comp, 'base': base, 'single': single, 'item': item, 'pieces': pieces}
+
+
+def flats_using(pieces):
+    """{piece key: [names of the Lay Flats that start on it]} (their dependencies 'stock', 'stock2' ...)."""
+    keys = {}
+    for p in pieces:
+        if p['body'] is not None:
+            keys[(p['comp'].name, p['body'].name)] = p['key']
+    out = {}
+    for comp in nm.design().allComponents:
+        for cf in comp.features.customFeatures:
+            try:
+                if cf.definition.id != FLAT_ID:
+                    continue
+                bodies = stock_bodies(cf)
+            except Exception:
+                continue
+            for b in bodies:
+                try:
+                    nat = b.nativeObject or b
+                    k = keys.get((nat.parentComponent.name, nat.name))
+                except Exception:
+                    k = None
+                if k and cf.name not in out.setdefault(k, []):
+                    out[k].append(cf.name)
+    return out
+
+
+def taken_elsewhere(st):
+    """Names in the design outside this stock: piece names (numbering) and component names (renaming)."""
+    own = set(p['key'] for p in st['pieces']) | set(p['name'] for p in st['pieces']) | {st['comp'].name}
+    names = set(taken_names())
+    try:
+        names |= set(c.name for c in nm.design().allComponents)
+    except Exception:
+        pass
+    return names - own
+
+
+def overlap_notes(st, plan, ev):
+    """Pieces that would lie on top of each other (seen from the top) after a size change: a note to move one."""
+    boxes = []
+    for p in st['pieces']:
+        if p['key'] in plan['delete']:
+            continue
+        L, W = p['vals'][0], p['vals'][1]
+        for k, c, e in plan['resize']:
+            if k == p['key'] and c < 2:
+                try:
+                    if c == 0:
+                        L = ev(e)
+                    else:
+                        W = ev(e)
+                except Exception:
+                    pass
+        boxes.append((piece_label(st['base'], p['key']), p['x'], p['y'], W, L))
+    out = []
+    for i in range(len(boxes)):
+        for j in range(i + 1, len(boxes)):
+            a, b = boxes[i], boxes[j]
+            if a[1] < b[1] + b[3] - EPS and b[1] < a[1] + a[3] - EPS and a[2] < b[2] + b[4] - EPS and \
+                    b[2] < a[2] + a[4] - EPS:
+                out.append('Piece %s then lies on %s: move one of them afterwards (Move/Copy).' % (a[0], b[0]))
+    return out
+
+
+def apply_stock_edit(parent, name, rows):
+    """OK in the edit dialog: the stock in occurrence parent made to match rows ([[L, W, T, key]], key '' = new).
+    Sizes change in place (the sketch dimensions and the extrude distance: same bodies, same components, so a Lay
+    Flat on them keeps its reference and nests again); new rows become new pieces after the others; deleted rows
+    delete their piece; a new name renames the stock and its pieces. Nothing is changed when the plan has errors
+    (a piece a Lay Flat starts on cannot be deleted). Returns the plan."""
+    des = nm.design()
+    um = des.unitsManager
+    ev = lambda x: size_cm(x, um)
+    st = read_stock(parent)
+    rows = [[with_unit(x) for x in r[:3]] + list(r[3:4] or ['']) for r in rows]
+    sizes, bad = read_rows([r[:3] for r in rows], ev)
+    if bad:
+        raise ValueError('\n'.join(bad))
+    used = flats_using(st['pieces'])
+    plan = plan_stock_edit(st['pieces'], rows, st['base'], clean_name(name) or st['base'], used,
+                           taken_elsewhere(st), ev, st['single'])
+    if plan['errors']:
+        return plan
+    tl = des.timeline
+    if des.designType == adsk.fusion.DesignTypes.ParametricDesignType and tl.markerPosition < tl.count:
+        tl.moveToEnd()                          # new pieces go at the end, after what uses the old ones
+    by = {p['key']: p for p in st['pieces']}
+    params, values = [], []
+    for k, c, e in plan['resize']:
+        p = by[k]['params'][c]
+        if p is None:
+            raise RuntimeError('piece %s: no parameter for its %s' % (k, ('length', 'width', 'thickness')[c]))
+        params.append(p)
+        values.append(adsk.core.ValueInput.createByString(e))
+    if params:
+        try:                                    # one recompute for all of them
+            des.modifyParameters(params, values)
+        except Exception:
+            for p, e in zip(params, [e for _, _, e in plan['resize']]):
+                p.expression = e
+    for k in plan['delete']:
+        o = by[k]['occ']
+        if o is not None:
+            o.deleteMe()
+    if plan['rename']:
+        _name_comp(st['comp'], '%s %s' % (STOCK_COMP, plan['base']))
+        for k, new in plan['names'].items():
+            p = by[k]
+            if new != k:
+                _name_comp(p['comp'], new)
+                if p['body'] is not None and p['body'].name == k:
+                    p['body'].name = new
+    kept = [by[k] for k in plan['names']]
+    if plan['add']:
+        widths = []
+        for p in kept:
+            w = p['vals'][1]
+            for k, c, e in plan['resize']:
+                if k == p['key'] and c == 1:
+                    w = ev(e)
+            widths.append(w)
+        x0, y0 = free_spot([(p['x'], p['y']) for p in kept], widths)
+        if not kept and st['pieces']:
+            x0, y0 = st['pieces'][0]['x'], st['pieces'][0]['y']
+        add_sizes = [tuple(ev(e) for e in r) for r in plan['add']]
+        natives = []
+        for r, s, pn, (x, y) in zip(plan['add'], add_sizes, plan['add_names'], row_layout(add_sizes, x0, y0)):
+            natives.append(_add_piece(parent, r, s, pn, x, y)[0])
+        _style_sheets(natives)
+    if not st['single']:
+        try:                                    # the rows as they are now (old stocks get their item here)
+            now = read_stock(parent)
+            stock_record(st['comp'], plan['base'], [[p['rows'], p['key']] for p in now['pieces']])
+        except Exception:
+            nm.log('sheet stock edit: rows not stored:\n' + traceback.format_exc())
+    nm.log('sheet stock edit %s: %s' % (plan['base'], edit_summary(plan, st['base'])))
+    return plan
 
 
 def _picked_thick():
@@ -2218,6 +3436,7 @@ def _picked_thick():
 
 # the dialog: Name, Number of pieces, Standard size, the table (row 0 = the heading), the summary
 _SEQ = [0]                                      # table input ids are never used twice (a deleted row's ids stay taken)
+_EDIT = {}                                      # the dialog edits a stock: its occurrence, pieces, labels (else empty)
 STOCK_TIPS = {
     'sname': 'The pieces are called <name>-no1, <name>-no2 ... (bodies, components, and so the CAM setups and '
              'G-code files of NM Sheet Setup). If pieces of this name are already in the design, the numbers go on.',
@@ -2235,11 +3454,37 @@ def _ev_um():
 
 
 def _table_rows(table):
-    """[[length, width, thickness] expressions] from the table (row 0 is the heading)."""
+    """[[length, width, thickness] expressions] from the table (row 0 is the heading). Editing a stock: each row
+    also has its piece's key (its component name; '' = a new row), from the No. column."""
     out = []
+    keys = _EDIT.get('keys')
     for r in range(1, table.rowCount):
-        out.append([table.getInputAtPosition(r, c).expression for c in (1, 2, 3)])
+        row = [table.getInputAtPosition(r, c).expression for c in (1, 2, 3)]
+        if keys is not None:
+            row.append(keys.get(table.getInputAtPosition(r, 0).value, ''))
+        out.append(row)
     return out
+
+
+def _row_label(i, r):
+    """The No. column: the row number; editing a stock: the piece ('no3') or 'new'."""
+    if len(r) > 3:
+        return _EDIT.get('labels', {}).get(r[3], 'new') if r[3] else 'new'
+    return str(i + 1)
+
+
+def _fresh(new, old, iid, at):
+    """Editing a stock: rows that Add / Copy / Number of pieces just made are new pieces (the copy of a row is not
+    that row's piece)."""
+    if not _EDIT:
+        return new
+    new = [list(r) for r in new]
+    if iid in ('padd', 'pcopy') and at is not None and len(new) > len(old):
+        new[at] = new[at][:3] + ['']
+    elif iid == 'count':
+        for i in range(len(old), len(new)):
+            new[i] = new[i][:3] + ['']
+    return new
 
 
 def _add_row(table, r):
@@ -2266,8 +3511,9 @@ def _write_rows(table, rows, sel=None):
         _add_row(table, rows[table.rowCount - 1])
     for i, r in enumerate(rows):
         no = table.getInputAtPosition(i + 1, 0)
-        if no.value != str(i + 1):
-            no.value = str(i + 1)
+        lab = _row_label(i, r)
+        if no.value != lab:
+            no.value = lab
         for c in (1, 2, 3):
             v = table.getInputAtPosition(i + 1, c)
             if v.expression != r[c - 1]:
@@ -2282,10 +3528,18 @@ def _write_rows(table, rows, sel=None):
 def _stock_state(inputs):
     """(name, rows, sizes, problems) as the dialog has them now."""
     name = clean_name(inputs.itemById('sname').value)
-    rows = [[with_unit(x) for x in r] for r in _table_rows(inputs.itemById('pieces'))]
-    sizes, bad = read_rows(rows, _ev_um())
+    rows = [[with_unit(x) for x in r[:3]] + list(r[3:]) for r in _table_rows(inputs.itemById('pieces'))]
+    ev = _ev_um()
+    sizes, bad = read_rows([r[:3] for r in rows], ev)
     if not name:
         bad.insert(0, 'Type a name for the pieces.')
+    if _EDIT and not bad:                       # editing: what OK will do, and what it refuses
+        st = _EDIT['stock']
+        plan = plan_stock_edit(st['pieces'], rows, st['base'], name, _EDIT['used'], _EDIT['others'], ev,
+                               st['single'])
+        plan['notes'] += overlap_notes(st, plan, ev)
+        _EDIT['plan'] = plan
+        bad += plan['errors']
     return name, rows, sizes, bad
 
 
@@ -2294,6 +3548,11 @@ def _stock_info(inputs):
     name, rows, sizes, bad = _stock_state(inputs)
     if bad:
         html = '<b>To fix:</b><br>' + '<br>'.join(bad[:4]) + ('<br>...' if len(bad) > 4 else '')
+    elif _EDIT:
+        plan = _EDIT['plan']
+        html = '<b>%s</b><br>%s' % (stock_summary(sizes), edit_summary(plan, _EDIT['stock']['base']))
+        if plan['notes']:
+            html += '<br>' + '<br>'.join(plan['notes'][:3])
     else:
         ns = piece_names(name, len(rows), taken_names())
         html = '<b>%s</b><br>Names: %s' % (stock_summary(sizes), ns[0] if len(ns) == 1 else '%s ... %s' % (
@@ -2304,23 +3563,78 @@ def _stock_info(inputs):
     return bad
 
 
+def _selected_stock():
+    """The Sheet stock occurrence of what is selected (its timeline item, the stock, a piece or its body), or None."""
+    try:
+        for i in range(nm.ui.activeSelections.count):
+            occ = stock_parent(nm.ui.activeSelections.item(i).entity)
+            if occ is not None:
+                return occ
+    except Exception:
+        nm.log('sheet stock: selection not read:\n' + traceback.format_exc())
+    return None
+
+
+def _start_edit(parent):
+    """The dialog's edit state for the Sheet stock occurrence parent. Returns (name, rows with keys)."""
+    st = read_stock(parent)
+    labels, keys = {}, {}
+    for p in st['pieces']:
+        lab = piece_label(st['base'], p['key'])
+        if lab in keys or lab == 'new':
+            lab = p['key']
+        labels[p['key']], keys[lab] = lab, p['key']
+    _EDIT.clear()
+    _EDIT.update({'parent': parent, 'stock': st, 'labels': labels, 'keys': keys, 'used': flats_using(st['pieces']),
+                  'others': taken_elsewhere(st), 'plan': None})
+    return st['base'], [p['rows'] + [p['key']] for p in st['pieces']]
+
+
 class StockCreated(adsk.core.CommandCreatedEventHandler):
+    """NM Sheet Stock (edit=False): new pieces; with a Sheet stock selected it edits that stock instead.
+    Edit NM Sheet Stock (edit=True: double-click the timeline item, or the right-click menu): edits it."""
+    def __init__(self, edit=False):
+        super().__init__()
+        self.edit = edit
+
     def notify(self, args):
         try:
+            _EDIT.clear()
             cmd = args.command
             cmd.isExecutedWhenPreEmpted = False
             cmd.setDialogInitialSize(460, 520)
             inputs = cmd.commandInputs
-            last = load_stock_last()
-            t = _picked_thick()
-            th = '%s mm' % _mm(t) if t else '12 mm'
-            if last:
-                name, rows = last['name'], last['rows']
-                if t:                               # boards picked first: the pieces get their thickness
-                    rows = [[r[0], r[1], th] for r in rows]
+            parent = _selected_stock()
+            if self.edit and parent is None:
+                nm.ui.messageBox('Select a Sheet stock (or one of its pieces) first.', STOCK_EDIT_NAME)
+                return
+            if parent is not None:
+                name, rows = _start_edit(parent)
+                if not self.edit:               # NM Sheet Stock clicked with a stock selected: its title says Edit
+                    try:
+                        cmd.parentCommandDefinition.name = STOCK_EDIT_NAME
+                    except Exception:
+                        pass
+                h = StockDestroy(not self.edit)
+                cmd.destroy.add(h)
+                nm.handlers.append(h)
             else:
-                o = load_last()                     # first time: one sheet of the Lay Flat sheet size
-                name, rows = default_name(), [[o['sl'], o['sw'], th]]
+                last = load_stock_last()
+                t = _picked_thick()
+                th = '%s mm' % _mm(t) if t else '12 mm'
+                if last:
+                    name, rows = last['name'], last['rows']
+                    if t:                               # boards picked first: the pieces get their thickness
+                        rows = [[r[0], r[1], th] for r in rows]
+                else:
+                    o = load_last()                     # first time: one sheet of the Lay Flat sheet size
+                    name, rows = default_name(), [[o['sl'], o['sw'], th]]
+            if _EDIT:
+                st = _EDIT['stock']
+                inputs.addTextBoxCommandInput('editing', '', '<b>Editing %s</b> (%d piece%s). Change a size, Add or '
+                                              'Copy a row for a new piece, Delete a row to delete its piece.' % (
+                                                  st['comp'].name, len(st['pieces']),
+                                                  '' if len(st['pieces']) == 1 else 's'), 2, True)
             inputs.addStringValueInput('sname', 'Name', name)
             inputs.addIntegerSpinnerCommandInput('count', 'Number of pieces', 1, PIECE_MAX, 1, len(rows))
             dd = inputs.addDropDownCommandInput('quick', 'Standard size', adsk.core.DropDownStyles.TextListDropDownStyle)
@@ -2338,11 +3652,18 @@ class StockCreated(adsk.core.CommandCreatedEventHandler):
             for bid, lab in (('padd', 'Add'), ('pcopy', 'Copy'), ('pdel', 'Delete')):
                 table.addToolbarCommandInput(ti.addBoolValueInput(bid, lab, False, '', False))
             _write_rows(table, rows)
-            inputs.addTextBoxCommandInput('sinfo', '', '', 3, True)
-            inputs.addTextBoxCommandInput('note', '', 'Each piece becomes a body behind the model, lying as on the '
-                                          'machine (XY0 = its front-left corner). Pick them (or their component) '
-                                          'as "Start on my pieces" in NM Lay Flat. Draw what is already used on a '
-                                          'piece (sketch on its top, Extrude > Cut) before you run Lay Flat.', 3, True)
+            inputs.addTextBoxCommandInput('sinfo', '', '', 4 if _EDIT else 3, True)
+            if _EDIT:
+                inputs.addTextBoxCommandInput('note', '', 'Sizes change in place: a Lay Flat on these pieces keeps '
+                                              'them and nests again. A piece a Lay Flat starts on cannot be '
+                                              'deleted. New pieces go after the others.', 3, True)
+                if _EDIT['stock']['single']:
+                    inputs.itemById('sname').isReadOnly = True
+            else:
+                inputs.addTextBoxCommandInput('note', '', 'Each piece becomes a body behind the model, lying as on the '
+                                              'machine (XY0 = its front-left corner). Pick them (or their component) '
+                                              'as "Start on my pieces" in NM Lay Flat. Draw what is already used on a '
+                                              'piece (sketch on its top, Extrude > Cut) before you run Lay Flat.', 3, True)
             for k, tip in STOCK_TIPS.items():
                 inputs.itemById(k).tooltip = tip
             _stock_info(inputs)
@@ -2379,6 +3700,7 @@ class StockChanged(adsk.core.InputChangedEventHandler):
                     new[k][0], new[k][1] = SHEETS[i - 1][1], SHEETS[i - 1][2]
                     args.input.listItems.item(0).isSelected = True     # ready for the next row
             if new is not None:
+                new = _fresh(new, rows, iid, at)
                 _write_rows(table, new, at)
                 if count.value != len(new):
                     count.value = len(new)
@@ -2403,13 +3725,60 @@ class StockExecute(adsk.core.CommandEventHandler):
             inputs = args.command.commandInputs
             name, rows, sizes, bad = _stock_state(inputs)
             if bad:
-                nm.ui.messageBox('\n'.join(bad), 'NM Sheet Stock')
+                nm.ui.messageBox('\n'.join(bad), STOCK_EDIT_NAME if _EDIT else 'NM Sheet Stock')
+                return
+            if _EDIT:
+                plan = apply_stock_edit(_EDIT['parent'], name, rows)
+                if plan['errors']:              # the design changed while the dialog was open
+                    nm.ui.messageBox('\n'.join(plan['errors']), STOCK_EDIT_NAME)
                 return
             save_stock_last(name, rows)
             make_pieces(name, rows)
         except Exception:
             nm.log('sheet stock failed:\n' + traceback.format_exc())
             nm.ui.messageBox('NM Sheet Stock failed:\n' + traceback.format_exc())
+
+
+class StockDestroy(adsk.core.CommandEventHandler):
+    """The edit dialog closed: the edit state goes, NM Sheet Stock gets its own name back."""
+    def __init__(self, rename_back):
+        super().__init__()
+        self.rename_back = rename_back
+
+    def notify(self, args):
+        _EDIT.clear()
+        if self.rename_back:
+            try:
+                args.command.parentCommandDefinition.name = 'NM Sheet Stock'
+            except Exception:
+                pass
+
+
+class StockCompute(adsk.fusion.CustomFeatureEventHandler):
+    def notify(self, args):
+        pass                                    # nothing to compute: the item only holds the stock's rows
+
+
+class StockMenu(adsk.core.MarkingMenuEventHandler):
+    """Right-click on a Sheet stock, a piece or its body: "Edit NM Sheet Stock" in the menu."""
+    def notify(self, args):
+        try:
+            want = False
+            for e in args.selectedEntities:
+                if in_stock(e):
+                    want = True
+                    break
+            ctl = args.linearMarkingMenu.controls
+            have = ctl.itemById(STOCK_EDIT_ID)
+            if want and not have:
+                d = nm.ui.commandDefinitions.itemById(STOCK_EDIT_ID)
+                if d:
+                    ctl.addSeparator()
+                    ctl.addCommand(d)
+            elif have:
+                have.isVisible = want
+        except Exception:
+            nm.log('sheet stock menu:\n' + traceback.format_exc())
 
 
 def register(mod):
@@ -2436,6 +3805,27 @@ def register(mod):
     h = StockCreated()
     sc.commandCreated.add(h)
     nm.handlers.append(h)
+    se = defs.addButtonDefinition(STOCK_EDIT_ID, STOCK_EDIT_NAME,
+                                  'Change the pieces of this Sheet stock: sizes (changed in place, a Lay Flat on them '
+                                  'follows), new pieces, delete pieces no Lay Flat starts on, the name.',
+                                  os.path.join(HERE, 'resources', 'edit'))
+    h = StockCreated(edit=True)
+    se.commandCreated.add(h)
+    nm.handlers.append(h)
+    global stock_definition
+    stock_definition = adsk.fusion.CustomFeatureDefinition.create(STOCK_FEAT, 'NM Sheet Stock',
+                                                                  os.path.join(HERE, 'resources', 'create'))
+    stock_definition.editCommandId = STOCK_EDIT_ID
+    h = StockCompute()
+    stock_definition.customFeatureCompute.add(h)
+    nm.handlers.append(h)
+    try:                                        # right-click a Sheet stock or a piece: Edit NM Sheet Stock
+        h = StockMenu()
+        nm.ui.markingMenuDisplaying.add(h)
+        nm.handlers.append(h)
+        _menu.append(h)
+    except Exception:
+        nm.log('sheet stock: right-click menu not added:\n' + traceback.format_exc())
     e = defs.addButtonDefinition(EDIT_ID, 'Edit NM Lay Flat', '', os.path.join(HERE, 'resources', 'edit'))
     h = EditCreated()
     e.commandCreated.add(h)
@@ -2449,6 +3839,18 @@ def register(mod):
     if panel:
         panel.controls.addCommand(c, 'nmjDrawer', True) if panel.controls.itemById('nmjDrawer') else panel.controls.addCommand(c)
         panel.controls.addCommand(sc, CMD_ID, True)
+    try:                                        # the live line after typing stops (no event: it follows every key)
+        try:
+            nm.app.unregisterCustomEvent(LIVE_EVENT)
+        except Exception:
+            pass
+        ev = nm.app.registerCustomEvent(LIVE_EVENT)
+        h = LiveLater()
+        ev.add(h)
+        nm.handlers.append(h)
+        _live['ok'] = True
+    except Exception:
+        nm.log('lay flat live line event:\n' + traceback.format_exc())
 
 
 def unregister(mod):
@@ -2457,7 +3859,20 @@ def unregister(mod):
     for cid in (STOCK_ID, CMD_ID):
         if panel and panel.controls.itemById(cid):
             panel.controls.itemById(cid).deleteMe()
-    for cid in (CMD_ID, STOCK_ID, EDIT_ID):
+    while _menu:                                # the right-click menu handler
+        try:
+            ui.markingMenuDisplaying.remove(_menu.pop())
+        except Exception:
+            pass
+    for cid in (CMD_ID, STOCK_ID, EDIT_ID, STOCK_EDIT_ID):
         d = ui.commandDefinitions.itemById(cid)
         if d:
             d.deleteMe()
+    try:
+        t = _live.pop('timer', None)
+        if t:
+            t.cancel()
+        if _live.pop('ok', None):
+            mod.app.unregisterCustomEvent(LIVE_EVENT)
+    except Exception:
+        pass

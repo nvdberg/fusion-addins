@@ -31,7 +31,7 @@ DEFAULTS = {
     'rev': '3.175 mm', 'ft': '18 mm', 'joints': 0, 'relief': 1, 'fr': 2.0, 'flat': True, 'ns': 1, 'units': 0, 'bstyle': 0,
     'rails': False, 'nh': '90 mm', 'fpos': 0, 'dfront': 0, 'em': '3.175 mm', 'eov': '6.35 mm',
     'bit': 'nmj_bit', 'bitname': '', 'bitnom': '',   # the router bit: back groove, tab joints, its drawers
-    'jg': '0.2 mm',               # glue gap per side: tab joints, back groove, its drawers
+    'jg': '0.3 mm',               # glue gap per side: tab joints, back groove, its drawers
     'engrave': False,             # 0.10.0: part names on the drawer boards (the carcass comes later)
     'eout': False, 'ticks': True, # 2 Dec 2026: its drawers' names outside / slide line ticks (NM Drawer)
     'sections': [dict(SECTION) for _ in range(MAX_SECTIONS)],
@@ -193,9 +193,9 @@ def check(o):
     out = drw().bit_problems(o)
     try:
         if not 0 <= v(o.get('jg') or 'nmj_gap') <= 1:
-            out.append('Glue gap per side must be 0 to 1 mm (0.2 mm = 0.4 mm total play).')
+            out.append('Glue gap per side must be 0 to 1 mm (0.3 mm = 0.6 mm total play).')
     except Exception:
-        out.append('Glue gap per side: type a size, e.g. 0.2 mm.')
+        out.append('Glue gap per side: type a size, e.g. 0.3 mm.')
     if out:
         return out              # the drawers follow these two: one message, not one per section
     if g['iw'] < 100 or g['id'] < 100:

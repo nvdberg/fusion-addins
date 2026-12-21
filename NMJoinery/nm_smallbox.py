@@ -27,22 +27,29 @@ MIN_FINGER = 1.5    # mm: a finger / its notch at least the bit + this (room for
 DEFAULTS = {
     'name': 'Small box', 'units': 0, 'w': '152 mm', 'd': '102 mm', 'h': '76 mm', 't': '12 mm', 'joints': 0,
     'fw': '12 mm',          # finger width ~ the board (NM Drawer: 2 x the board): 7 fingers on a 76 mm corner
+    'jg': '0.3 mm',         # glue gap PER SIDE (<name>_jg), as NM Drawer / Cabinet: 0.3 mm = 0.6 mm total play (fit
+                            # test 1 Dec). 15 Dec the field was a TOTAL ('jgt', jg = half): the user typed 0.25 meaning
+                            # per side, got 0.125 and very tight fingers; per side again since 16 Dec (upgrade converts)
     'bit': 'nmj_bit', 'bitname': '', 'bitnom': '',
     'bottom': 0, 'bt': '12 mm', 'gd': '6 mm',
     'divs': False, 'div_lr': 1, 'div_fb': 0, 'vt': '12 mm',
     'lid': False, 'lidtype': 0, 'lw': '12 mm', 'la': '6.35 mm', 'lslide': 0, 'ldir': 0,
     'lgt': '0.6 mm',        # slide gap, TOTAL play in the groove (half above, half below the lid edge)
+    'lsp': '0.3 mm',        # sliding lid side play PER SIDE, lid edge to groove bottom (16 Dec; was {ge} = 1 mm: too loose)
     'lpull': True, 'lpw': '20 mm',  # sliding lid: finger pull slot in its top at the pull end, this wide
+    'lscoop': False,        # finger pull as a smooth scooped dish instead of the flat slot (16 Dec; off = as before)
+    'lsl': '38 mm',         # scooped pull: its length along the slide
     'lround': True,         # butt sliding lid: stop corners rounded (14 Dec; was a chamfer), clearing the same
     'engrave': False, 'flat': False,
     'lidname': False,       # Engrave names: the lid too (user 14 Dec: optional, off; a lid with a finger pull: never)
     # not in the dialog (NM Drawer's values; the parameters are there to change later)
-    'jg': '0.2 mm', 'gh': '10 mm', 'vdrop': '10 mm', 'relief': 1, 'fr': 2.0,
+    'gh': '10 mm', 'vdrop': '10 mm', 'relief': 1, 'fr': 2.0,
 }
 BOX = ('w', 'd', 'h')       # the outside sizes: they follow the Units choice
-SHOWN = BOX + ('t', 'fw', 'bt', 'gd', 'vt', 'lw', 'la', 'lgt', 'lpw')   # size inputs; the rest stay as typed (mm)
-HIDDEN = ('jg', 'gh', 'vdrop', 'relief', 'fr')                   # kept from the loaded values
-VALUE_KEYS = SHOWN + ('jg', 'gh', 'vdrop')                       # nm_edit.current: read back from <pre>key
+SHOWN = BOX + ('t', 'fw', 'jg', 'bt', 'gd', 'vt', 'lw', 'la', 'lgt', 'lsp', 'lpw', 'lsl')   # size inputs; the rest stay as typed (mm)
+HIDDEN = ('gh', 'vdrop', 'relief', 'fr')                         # kept from the loaded values
+VALUE_KEYS = SHOWN + ('gh', 'vdrop')     # nm_edit.current: read back from <pre>key
+FLAGS = {'divs': 'g_divs', 'lid': 'g_lid'}      # these two ticks are the check boxes in their group titles (15 Dec)
 TIPS = {
     'name': 'Name of the box; its parameters start with it (e.g. smallbox_w).',
     'units': 'Units for the box outside sizes (Width, Depth, Height) and the line below. Thickness, finger width, '
@@ -56,6 +63,8 @@ TIPS = {
     'joints': 'Finger joints cut by the CNC, or butt joints (glue, screws, dowels).',
     'fw': 'About how wide each finger is. Every corner gets an odd number of equal fingers close to this (the line '
           'below shows how many). Smaller = more fingers; at least the bit + 1.5 mm. Default 12 mm = the board.',
+    'jg': 'Glue gap PER SIDE: each finger and groove is this much looser on each side; total play = 2 x this. '
+          '0.3 mm = 0.6 mm total (0.25 was still a little tight). 0 to 1 mm. Parameter <name>_jg.',
     'bitpick': 'The bit that cuts the box: it sizes the dogbones, grooves and dados. Pick it from your tool library '
                '(its number and description stay with the box), or follow the document bit nmj_bit.',
     'bit_custom': 'Bit diameter: the library size, or what your caliper reads (within 0.5 mm of the picked bit).',
@@ -64,11 +73,11 @@ TIPS = {
     'bt': 'Bottom thickness. The same as the boards = linked to them.',
     'gd': 'How deep the grooves and dados go into the walls (bottom groove, divider dados, lid grooves): 1/3 to 1/2 '
           'of the board.',
-    'divs': 'Tick for dividers, in dados in the walls. Both directions: half-laps where they cross.',
+    'g_divs': 'Tick for dividers, in dados in the walls. Both directions: half-laps where they cross.',
     'div_lr': 'Across: dividers running left to right (front and back compartments).',
     'div_fb': 'Along: dividers running front to back (left and right compartments).',
     'vt': 'Divider thickness.',
-    'lid': 'Tick for a lid.',
+    'g_lid': 'Tick for a lid.',
     'lidtype': 'Finger joint: a top board finger-jointed into the four walls (a closed box). Straight: a plain board '
                'on top that lifts off. Sliding: slides in grooves near the top of the walls.',
     'lw': 'Lid groove: width of the grooves the lid runs in = the lid edge in them. Default: the lid thickness. '
@@ -78,10 +87,20 @@ TIPS = {
     'lgt': 'Slide gap: the TOTAL play of the lid edge in its groove, half above and half below it (the groove is the '
            'lid edge + this). 0.6 mm = 0.3 mm above + 0.3 mm below. 0 to 4 mm. Raise it if the plywood is thicker '
            'than the setting or the finish adds. Parameter <name>_lgt: change it after a test cut.',
+    'lsp': 'Side play PER SIDE: the play between each lid edge and its groove bottom; total side-to-side play = 2 x '
+           'this. 0.3 mm = 0.6 mm total. 0 to 2 mm. The grooves are cut from the spoilboard up, so a board thicker '
+           'than typed makes the grooves deeper and the play bigger: type the measured board thickness. Parameter '
+           '<name>_lsp.',
     'lpull': 'Finger pull: a slot in the top of the lid at the end it slides out, about 50 mm long with round ends, '
              '1/3 of the lid deep (parameter <name>_lpd), 12 mm in from the end (<name>_lpe). Lay Flat lays the lid '
              'top up so the CNC cuts it from above.',
-    'lround': 'Round lid corners: the two lid corners at the stop end get a round instead of a 45 degree chamfer. '
+    'lscoop': 'Scooped pull: the finger pull becomes a smooth thumb dish instead of the flat-floored slot: deepest '
+              'near the pull end (1/3 of the lid), a steep but sloped end wall, a long gentle slope up towards the '
+              'middle of the lid, sloped sides; a rounded outline. Cut by a 3D toolpath with the same flat bit (NM '
+              'Sheet Setup "Scooped pull"); sand it lightly after. Off: the flat slot (Shaper Origin can cut that one).',
+    'lsl': 'Scoop length along the slide (its end rim 12 mm in from the lid end, <name>_lpe). Its width across '
+           'follows the lid (50 mm, less on a narrow lid, <name>_lpl). Longer = a gentler slope. Parameter <name>_lsl.',
+    'lround': 'Round corners: the two lid corners at the stop end get a round instead of a 45 degree chamfer. '
               'Both clear the round ends the bit leaves where the grooves stop; the round is the smallest that clears '
               'the same (about 12.5 mm with a 1/4" bit and 6 mm grooves, parameter <name>_lr). Hidden under the walls '
               'when the lid is in.',
@@ -99,9 +118,9 @@ TIPS = {
 }
 # which field a problem is about (first match)
 FIX = [(r'^Router bit', 'bit_custom'), (r'^Finger width', 'fw'), (r'^Groove depth|^Dado depth|^Lid groove depth', 'gd'),
-       (r'^Lid groove width|^Finger pull: with a lid groove', 'lw'), (r'^Finger pull', 'lpw'), (r'^Round lid corners', 'lround'), (r'^Slide gap', 'lgt'), (r'^Material above', 'la'), (r'sliding lid sits too low|^Dividers would', 'h'),
+       (r'^Lid groove width|^Finger pull: with a lid groove', 'lw'), (r'^Scooped pull', 'lsl'), (r'^Finger pull', 'lpw'), (r'^Round lid corners', 'lround'), (r'^Slide gap', 'lgt'), (r'^Lid side play', 'lsp'), (r'^Material above', 'la'), (r'sliding lid sits too low|^Dividers would', 'h'),
        (r'^Dividers need', 'vt'), (r'^Groove up', 'h'), (r'^Bottom', 'bt'), (r'^Width and depth|^Width', 'w'),
-       (r'^Depth', 'd'), (r'^Height', 'h'), (r'^Board thickness', 't'), (r'^Glue gap', 'name')]
+       (r'^Depth', 'd'), (r'^Height', 'h'), (r'^Board thickness', 't'), (r'^Glue gap', 'jg')]
 
 nm = None           # the NMJoinery module (register)
 ENGINE = None       # tests: the nm_drawer module to use (else the registered one)
@@ -122,17 +141,31 @@ def upgrade(raw):
     raw = dict(raw)
     if 'lgt' not in raw and raw.get('lg'):      # made with the slide gap per side (13 Dec, round 3): total = 2 x it
         raw['lgt'] = total_gap(raw['lg'])
+    if 'jg' not in raw and raw.get('jgt'):      # 15 Dec settings: the field was the TOTAL: per side = half of it
+        raw['jg'] = half_gap(raw['jgt'])        # (both there: jg wins, it is what the engine got)
     d = dict(DEFAULTS)
     d.update({k: v for k, v in raw.items() if k in DEFAULTS})
     return d
 
 
 def total_gap(lg):
-    """A slide gap per side (old boxes) as the total: '0.3 mm' -> '0.6 mm'."""
+    """A gap per side (old boxes: slide gap, glue gap) as the total: '0.3 mm' -> '0.6 mm'."""
     try:
         return ('%.3f' % (2 * _mm(lg))).rstrip('0').rstrip('.') + ' mm'
     except Exception:
         return '2 * (%s)' % lg
+
+
+def half_gap(e):
+    """A total gap as the per-side value (15 Dec settings: the Glue gap field was the total): '0.4 mm' -> '0.2 mm'
+    (a plain value in any unit -> mm); a formula stays one: '(<formula>) / 2'."""
+    e = str(e).strip()
+    try:
+        if drw().PLAIN.match(e):
+            return _num(_mm(e) / 2, 4) + ' mm'
+    except Exception:
+        pass
+    return '(%s) / 2' % e
 
 
 # ---- sizes in words: the chosen unit first, the other in brackets (user 13 Dec: he works in both) ----
@@ -197,7 +230,9 @@ def to_drawer(o):
              vdrop=o['vdrop'],
              top=lid and lt == 0, lid={1: 'straight', 2: 'slide'}.get(lt, '') if lid else '',
              lw=o['lw'], la=o['la'], lgd=o['gd'], lslide=int(o['lslide']), laxis=lid_axis(o), lgt=o['lgt'],
+             lsp=o['lsp'],
              lpull=bool(o['lpull']) and lid and lt == 2, lpw=o['lpw'], lround=bool(o['lround']),
+             lscoop=has_scoop(o), lsl=o['lsl'],
              fw=o['fw'] if int(o['joints']) == 0 else '',
              pull=0, front=0, ff=False, engrave=bool(o['engrave']), eout=False, flat=bool(o['flat']),
              lidname=lid_named(o))
@@ -229,6 +264,10 @@ def pull_end(o):
 
 def has_pull(o):
     return bool(o['lid']) and int(o['lidtype']) == 2 and bool(o['lpull'])
+
+
+def has_scoop(o):
+    return has_pull(o) and bool(o.get('lscoop'))
 
 
 def lid_named(o):
@@ -295,6 +334,13 @@ def finger_problem(o):
     return None
 
 
+def needs_jg(o):
+    """The glue gap is used: nm_drawer.needs_jg for this box (finger joints, a bottom in a groove, dividers in dados, a
+    sliding lid); the engine makes <name>_jg then."""
+    return int(o['joints']) == 0 or int(o['bottom']) == 0 or \
+        (bool(o['divs']) and bool(int(o['div_lr']) or int(o['div_fb']))) or (bool(o['lid']) and int(o['lidtype']) == 2)
+
+
 def needs_gd(o):
     return int(o['bottom']) == 0 or (o['divs'] and (int(o['div_lr']) or int(o['div_fb']))) or \
         (o['lid'] and int(o['lidtype']) == 2)
@@ -309,6 +355,8 @@ def check(o):
         bad = finger_problem(o)
         if bad:
             return [bad]
+    if needs_jg(o) and not -1e-9 <= _mm(o['jg']) <= 1 + 1e-9:     # as NM Drawer / Cabinet: per side
+        return ['Glue gap per side must be 0 to 1 mm (0.3 mm = 0.6 mm total play).']
     if needs_gd(o):
         t, gd = _mm(o['t']), _mm(o['gd'])
         if t > 0 and not (t / 3 - 0.05 <= gd <= t / 2 + 0.05):    # user rule: 1/3 to 1/2 of the board
@@ -332,8 +380,9 @@ def boards(o):
 
 def summary(o, inches=False):
     """'Box 152 x 102 x 76 mm (5.98 x 4.02 x 2.99 in), 5 boards + sliding lid; lid slides out to the right, slide gap
-    0.6 mm total (0.024 in), finger pull at the right end; 7 fingers per corner, 10.9 mm (0.43 in); biggest board
-    140 x 102 mm (5.51 x 4.02 in), the lid'. Box and board sizes in the chosen units first; small values in mm first."""
+    0.6 mm total (0.024 in), side play 0.3 mm per side (0.6 mm total), finger pull at the right end; 7 fingers per
+    corner, 10.9 mm (0.43 in); glue gap 0.3 mm per side (0.6 mm total play); biggest board 140 x 102 mm (5.51 x 4.02
+    in), the lid'. Box and board sizes in the chosen units first; small values in mm first."""
     o = upgrade(o)
     v = {k: _mm(o[k]) for k in BOX}
     nd = (int(o['div_lr']) + int(o['div_fb'])) if o['divs'] else 0
@@ -345,8 +394,12 @@ def summary(o, inches=False):
     parts = [txt]
     if o['lid'] and int(o['lidtype']) == 2:
         g = _mm(o['lgt'])
-        s = 'lid slides %s, slide gap %s mm total (%s in)' % (slides_out(o), mm_n(g), in_n(g))
-        if has_pull(o):
+        sp = _mm(o['lsp'])
+        s = 'lid slides %s, slide gap %s mm total (%s in), side play %s mm per side (%s mm total)' % (
+            slides_out(o), mm_n(g), in_n(g), _num(sp, 2), _num(2 * sp, 2))
+        if has_scoop(o):
+            s += ', scooped finger pull at the %s end, %s long' % (pull_end(o), dual(_mm(o['lsl'])))
+        elif has_pull(o):
             s += ', finger pull at the %s end, %s wide' % (pull_end(o), dual(_mm(o['lpw'])))
         parts.append(s)
     plan = [p for p in finger_plan(o) if p[0] == 'corner']
@@ -357,6 +410,9 @@ def summary(o, inches=False):
         ns = sorted(per)
         parts.append('%s fingers per corner, %s' % (' / '.join(str(n) for n in ns),
                                                     dual([per[n] for n in ns], sep=' / ')))
+    if needs_jg(o):
+        jg = _mm(o['jg'])
+        parts.append('glue gap %s mm per side (%s mm total play)' % (_num(jg, 3), _num(2 * jg, 3)))
     b = boards(o)[0]
     parts.append('biggest board %s, the %s' % (dual([max(b[1], b[2]), min(b[1], b[2])], inches), b[0]))
     return '; '.join(parts)
@@ -388,11 +444,29 @@ def back(o, now):
         o['lidname'] = old_lidname(o)
     if 'lround' not in o:           # made before Round lid corners (14 Dec): chamfered
         o['lround'] = False
+    if 'lscoop' not in o:           # made before Scooped pull (16 Dec): the flat slot
+        o['lscoop'] = False
+    e = now('jg')
+    if e is not None:               # the Glue gap field is <name>_jg itself, per side (16 Dec; nm_edit read it already)
+        o['jg'] = e
+    elif 'jg' not in o and o.get('jgt'):
+        o['jg'] = half_gap(o['jgt'])
+    o.pop('jgt', None)              # 15 Dec boxes: the total field is gone
+    if 'lsp' not in o:              # made before Side play (16 Dec): the lid edges stopped {ge} short: keep that
+        o['lsp'] = old_lsp(o, now)
     if 'lgt' not in o:              # made with the slide gap per side (<name>_lg, or the glue gap): total = 2 x it
         lg = now('lg') or o.get('lg')
         if lg:
             o['lgt'] = total_gap(lg)
     return o
+
+
+def old_lsp(o, now):
+    """A box made before Side play (16 Dec): its sliding lid's edges stopped <name>_ge (1 mm) short of the groove
+    bottoms, so Edit shows that and it rebuilds unchanged. Without a sliding lid: the default."""
+    if o.get('lid') and int(o.get('lidtype', 0)) == 2:
+        return now('ge') or '1 mm'
+    return DEFAULTS['lsp']
 
 
 def size_changes(rec, old, new, direct, same):
@@ -411,7 +485,9 @@ def size_changes(rec, old, new, direct, same):
         return None
     if lid_rounds(old) != lid_rounds(new):      # Round lid corners: only on a butt sliding lid
         return None
-    linked = lambda o, k: abs(_mm(o[k]) - _mm(o['t'])) < 1e-4     # bt / lw the same as the boards: follow {t}
+    # bt / lw the same as the boards: follow {t}. 0.005 mm, not 1e-4: on a box in inches nm_edit reads a linked value
+    # back as 0.4724 in = 11.999 mm, which made every size-only edit a rebuild (found 16 Dec 2026)
+    linked = lambda o, k: abs(_mm(o[k]) - _mm(o['t'])) < 0.005
     for k in ('bt', 'lw', 'fw'):
         if linked(old, k) != linked(new, k):
             return None
@@ -424,13 +500,17 @@ def size_changes(rec, old, new, direct, same):
         if not p:
             return None
         out.append((p, b1))
-    params = {k: (k,) for k in ('w', 'd', 'h', 't', 'la', 'jg', 'gh', 'vdrop', 'vt', 'bt', 'lw', 'fw', 'lgt', 'lpw')}
+    if has_scoop(old) != has_scoop(new):        # flat slot <-> scooped dish: other features
+        return None
+    params = {k: (k,) for k in ('w', 'd', 'h', 't', 'la', 'jg', 'gh', 'vdrop', 'vt', 'bt', 'lw', 'fw', 'lgt', 'lsp', 'lpw', 'lsl')}
     params['gd'] = ('gd', 'vd', 'lgd')
     for k in diff:
         if k in ('bit', 'bitname', 'bitnom'):
             continue
         if k in ('bt', 'lw', 'fw') and linked(new, k):
             continue
+        if k == 'lscoop' or (k == 'lsl' and not has_scoop(new)) or (k == 'lpw' and has_scoop(new)):
+            continue                            # the field not in use (hidden), or the tick when it changes nothing
         if k not in params:
             return None
         names = [pre + n for n in params[k] if up.itemByName(pre + n)]
@@ -457,6 +537,79 @@ def _dd(inputs, iid, label, names, sel):
     return dd
 
 
+# ---- groups (15 Dec): Box / Bottom / Dividers / Lid / Finish. Fusion's Command.commandInputs.itemById finds the inputs
+# inside a group too (NM Drawer's and NM Cabinet's dialogs rely on it); _find also looks in the groups' children, so
+# the dialog keeps working if a Fusion version only searched the top level.
+def _find(ins, iid):
+    try:
+        x = ins.itemById(iid)
+    except Exception:
+        x = None
+    if x is not None:
+        return x
+    try:
+        n = ins.count
+    except Exception:
+        return None
+    for i in range(n):
+        try:
+            ch = getattr(ins.item(i), 'children', None)     # a group (or tab): its own inputs
+            x = _find(ch, iid) if ch is not None else None
+        except Exception:
+            x = None
+        if x is not None:
+            return x
+    return None
+
+
+class _Ins:
+    """The dialog's inputs, with an itemById that also finds the inputs inside the groups."""
+    def __init__(self, raw):
+        self.raw = raw
+
+    def itemById(self, iid):
+        return _find(self.raw, iid)
+
+    def __getattr__(self, k):
+        return getattr(self.raw, k)
+
+
+def _ins(inputs):
+    return inputs if inputs is None or isinstance(inputs, _Ins) else _Ins(inputs)
+
+
+_was = {}           # group id -> its title check box as last seen (a tick folds it open / shut, a fold alone does not)
+
+
+def flag(inputs, k):
+    """'divs' / 'lid': the check box in the group title (an input of that id in a dialog without the groups)."""
+    it = _ins(inputs).itemById
+    g = it(FLAGS[k])
+    if g is not None:
+        return bool(g.isEnabledCheckBoxChecked)
+    x = it(k)
+    return bool(x.value) if x is not None else bool(DEFAULTS[k])
+
+
+def _group(inputs, gid, title, expanded, check=None):
+    g = inputs.addGroupCommandInput(gid, title)
+    if check is not None:                       # Dividers / Lid: the tick is in the title
+        g.isEnabledCheckBoxDisplayed = True
+        g.isEnabledCheckBoxChecked = bool(check)
+        _was[gid] = bool(check)
+    g.isExpanded = bool(expanded)
+    _tip(g)
+    return g
+
+
+def is_edit(inputs):
+    """The dialog was opened by Edit (nm_edit's command), not by the NM Small Box button."""
+    try:
+        return inputs.command.parentCommandDefinition.id != CMD_ID
+    except Exception:
+        return False
+
+
 def as_mm(e):
     """A plain size in another unit (a box made with Units = inch showed 0.4724 in) as mm text; formulas and mm
     stay as they are."""
@@ -473,6 +626,7 @@ def sexpr(inputs, k):
     """Value input k as an expression with its unit: the box sizes follow the Units choice (nm_drawer.dexpr), the
     others are mm whatever the Units say (a bare 12 = 12 mm)."""
     D = drw()
+    inputs = _ins(inputs)
     if k in BOX:
         return D.dexpr(inputs, k)
     e = inputs.itemById(k).expression
@@ -488,57 +642,76 @@ def emm(inputs, k):
     try:
         return _mm(sexpr(inputs, k))
     except Exception:
-        return inputs.itemById(k).value * 10
+        return _ins(inputs).itemById(k).value * 10
 
 
-DIALOG_SIZE, DIALOG_MIN = (520, 680), (480, 560)    # wide enough for the labels (340 px cut them off, 13 Dec)
+# 420 wide (15 Dec, option C): Fusion's label column is about a third of the dialog; inside a group it is indented,
+# so the longest label there ("Engrave names", ~90 px at 13 px) still fits at the 400 px minimum. "Round lid corners"
+# (~105 px) became "Round corners": it sits in the Lid group now.
+DIALOG_SIZE, DIALOG_MIN = (420, 720), (400, 480)
 
 
-def add_inputs(inputs, o):
+def add_inputs(inputs, o, edit=None):
+    """The dialog, in five foldable groups: Box, Bottom, Dividers (tick in the title), Lid (tick in the title),
+    Finish; the problem line and the summary below them, always in sight. edit: opened by Edit (None = look at the
+    command): then Box starts folded, its sizes are set already."""
     D = drw()
     o = upgrade(o)
+    if edit is None:
+        edit = is_edit(inputs)
     memo.clear()
     _keep.clear()
     _keep.update({k: o[k] for k in HIDDEN})
+    _was.clear()
 
-    def val(k, label):
+    def val(c, k, label):
         e = o[k] if k in BOX else as_mm(o[k])
-        return _tip(inputs.addValueInput(k, label, 'mm', VI(e)))
-    _tip(inputs.addStringValueInput('name', 'Name', o['name']))
-    _tip(D._dropdown(inputs, 'units', 'Units', D.UNITS, int(o['units'])))
-    val('w', 'Width')
-    val('d', 'Depth')
-    val('h', 'Height')
-    val('t', 'Thickness')
-    _dd(inputs, 'joints', 'Joints', JOINTS, o['joints'])
-    val('fw', 'Finger width')
-    D.add_bit(inputs, dict(o))
+        return _tip(c.addValueInput(k, label, 'mm', VI(e)))
+    c = _group(inputs, 'g_box', 'Box', not edit).children
+    _tip(c.addStringValueInput('name', 'Name', o['name']))
+    _tip(D._dropdown(c, 'units', 'Units', D.UNITS, int(o['units'])))
+    val(c, 'w', 'Width')
+    val(c, 'd', 'Depth')
+    val(c, 'h', 'Height')
+    val(c, 't', 'Thickness')
+    _dd(c, 'joints', 'Joints', JOINTS, o['joints'])
+    val(c, 'fw', 'Finger width')
+    val(c, 'jg', 'Glue gap / side')
+    D.add_bit(c, dict(o))
     for k in ('bitpick', 'bit_custom'):
-        _tip(inputs.itemById(k))
-    e = inputs.addTextBoxCommandInput('err', '', '', 2, True)
+        _tip(c.itemById(k))
+    c = _group(inputs, 'g_bottom', 'Bottom', True).children
+    _dd(c, 'bottom', 'Bottom', BOTTOMS, o['bottom'])
+    val(c, 'bt', 'Bottom thick.')
+    val(c, 'gd', 'Groove depth')
+    c = _group(inputs, 'g_divs', 'Dividers', o['divs'], check=o['divs']).children
+    _tip(c.addIntegerSpinnerCommandInput('div_lr', 'Across', 0, 10, 1, int(o['div_lr'])))
+    _tip(c.addIntegerSpinnerCommandInput('div_fb', 'Along', 0, 10, 1, int(o['div_fb'])))
+    val(c, 'vt', 'Divider thick.')
+    c = _group(inputs, 'g_lid', 'Lid', o['lid'], check=o['lid']).children
+    _dd(c, 'lidtype', 'Lid type', LIDTYPES, o['lidtype'])
+    val(c, 'lw', 'Lid groove')
+    val(c, 'la', 'Above groove')
+    _dd(c, 'ldir', 'Lid slides', LDIRS, o['ldir'])
+    val(c, 'lgt', 'Slide gap')
+    val(c, 'lsp', 'Side play / side')
+    _dd(c, 'lslide', 'Slide', SLIDES, o['lslide'])
+    _tip(c.addBoolValueInput('lround', 'Round corners', True, '', bool(o['lround'])))
+    _tip(c.addBoolValueInput('lpull', 'Finger pull', True, '', bool(o['lpull'])))
+    _tip(c.addBoolValueInput('lscoop', 'Scooped pull', True, '', bool(o['lscoop'])))
+    val(c, 'lpw', 'Pull width')
+    val(c, 'lsl', 'Scoop length')
+    c = _group(inputs, 'g_finish', 'Finish', True).children
+    _tip(c.addBoolValueInput('engrave', 'Engrave names', True, '', bool(o['engrave'])))
+    _tip(c.addBoolValueInput('lidname', 'Name on lid', True, '', bool(o['lidname'])))
+    _tip(c.addBoolValueInput('flat', 'Lay flat', True, '', bool(o['flat'])))
+    e = inputs.addTextBoxCommandInput('err', '', '', 2, True)       # outside the groups: seen when Box is folded
     e.isFullWidth = True
     e.isVisible = False
-    _dd(inputs, 'bottom', 'Bottom', BOTTOMS, o['bottom'])
-    val('bt', 'Bottom thick.')
-    val('gd', 'Groove depth')
-    _tip(inputs.addBoolValueInput('divs', 'Dividers', True, '', bool(o['divs'])))
-    _tip(inputs.addIntegerSpinnerCommandInput('div_lr', 'Across', 0, 10, 1, int(o['div_lr'])))
-    _tip(inputs.addIntegerSpinnerCommandInput('div_fb', 'Along', 0, 10, 1, int(o['div_fb'])))
-    val('vt', 'Divider thick.')
-    _tip(inputs.addBoolValueInput('lid', 'Lid', True, '', bool(o['lid'])))
-    _dd(inputs, 'lidtype', 'Lid type', LIDTYPES, o['lidtype'])
-    val('lw', 'Lid groove')
-    val('la', 'Above groove')
-    _dd(inputs, 'ldir', 'Lid slides', LDIRS, o['ldir'])
-    val('lgt', 'Slide gap')
-    _dd(inputs, 'lslide', 'Slide', SLIDES, o['lslide'])
-    _tip(inputs.addBoolValueInput('lround', 'Round lid corners', True, '', bool(o['lround'])))
-    _tip(inputs.addBoolValueInput('lpull', 'Finger pull', True, '', bool(o['lpull'])))
-    val('lpw', 'Pull width')
-    _tip(inputs.addBoolValueInput('engrave', 'Engrave names', True, '', bool(o['engrave'])))
-    _tip(inputs.addBoolValueInput('lidname', 'Name on lid', True, '', bool(o['lidname'])))
-    _tip(inputs.addBoolValueInput('flat', 'Lay flat', True, '', bool(o['flat'])))
-    inputs.addTextBoxCommandInput('msg', '', '', 3, True)
+    m = inputs.addTextBoxCommandInput('msg', '', '', 4, True)
+    m.isFullWidth = True                        # no empty label column: the whole width for the summary
+    _last_bad[0] = ''
+    inputs = _ins(inputs)
     try:
         _prev_t[0] = _mm(as_mm(o['t']))
     except Exception:
@@ -568,36 +741,45 @@ def _text(inp, html):
 
 
 def show(inputs):
+    inputs = _ins(inputs)
     it = inputs.itemById
     groove = it('bottom').selectedItem.index == 0
-    divs = it('divs').value
-    lid = it('lid').value
+    divs = flag(inputs, 'divs')
+    lid = flag(inputs, 'lid')
     slide = lid and it('lidtype').selectedItem.index == 2
     dn = divs and (it('div_lr').value > 0 or it('div_fb').value > 0)
+    fingers = it('joints').selectedItem.index == 0
     _vis(it('gd'), groove or dn or slide)
+    _vis(it('jg'), fingers or groove or dn or slide)        # = needs_jg: where the glue gap is used
     for k in ('div_lr', 'div_fb'):
         _vis(it(k), divs)
     _vis(it('vt'), dn)
     _vis(it('lidtype'), lid)
-    for k in ('lw', 'la', 'lslide', 'ldir', 'lgt', 'lpull'):
+    for k in ('lw', 'la', 'lslide', 'ldir', 'lgt', 'lsp', 'lpull'):
         _vis(it(k), slide)
-    _vis(it('lpw'), slide and it('lpull').value)
+    pull = slide and it('lpull').value
+    _vis(it('lscoop'), pull)                    # only with Finger pull
+    _vis(it('lpw'), pull and not it('lscoop').value)
+    _vis(it('lsl'), pull and it('lscoop').value)
     _vis(it('lround'), slide and it('lslide').selectedItem.index == 1)
     _vis(it('lidname'), it('engrave').value and lid and not (slide and it('lpull').value))
-    _vis(it('fw'), it('joints').selectedItem.index == 0)
+    _vis(it('fw'), fingers)
     bp = it('bitpick')
     _vis(it('bit_custom'), bool(bp.selectedItem) and bp.selectedItem.index > 0)
 
 
 def read(inputs):
     D = drw()
+    inputs = _ins(inputs)
     it = inputs.itemById
     o = {'name': it('name').value.strip() or 'Small box', 'units': 1 if D.inch(inputs) else 0}
     for k in SHOWN:
         o[k] = sexpr(inputs, k)
     for k in ('joints', 'bottom', 'lidtype', 'lslide', 'ldir'):
         o[k] = it(k).selectedItem.index
-    for k in ('divs', 'lid', 'lpull', 'lround', 'engrave', 'lidname', 'flat'):
+    for k in FLAGS:
+        o[k] = flag(inputs, k)
+    for k in ('lpull', 'lscoop', 'lround', 'engrave', 'lidname', 'flat'):
         o[k] = bool(it(k).value)
     o['div_lr'], o['div_fb'] = it('div_lr').value, it('div_fb').value
     o['bit'], o['bitname'], o['bitnom'] = D.bit_choice(it)
@@ -609,11 +791,25 @@ def read(inputs):
 def fix_field(inputs, msg):
     for pat, k in FIX:
         if re.search(pat, msg):
-            return inputs.itemById(k)
+            return _ins(inputs).itemById(k)
     return None
 
 
+_last_bad = ['']    # the problem shown last: a new one opens the folded group of its field (once, not on every check)
+
+
+def open_group(inp):
+    """Unfold the group holding inp (a new problem points at a field in a folded group, e.g. Box in Edit)."""
+    try:
+        g = inp.parentCommandInput
+        if g is not None and not g.isExpanded:
+            g.isExpanded = True
+    except Exception:
+        pass
+
+
 def show_msgs(inputs, o, bad, invalid=False):
+    inputs = _ins(inputs)
     if inputs is None or inputs.itemById('msg') is None:
         return
     err = inputs.itemById('err')
@@ -625,7 +821,10 @@ def show_msgs(inputs, o, bad, invalid=False):
         inp = fix_field(inputs, bad[0])
         if inp is not None:
             html += '<br><b>Fix:</b> %s' % getattr(inp, 'name', inp.id)
+            if bad[0] != _last_bad[0]:
+                open_group(inp)
         html += '</span>'
+    _last_bad[0] = bad[0] if bad else ''
     _text(err, html)
     _vis(err, bad)
     lines = []
@@ -640,6 +839,7 @@ def show_msgs(inputs, o, bad, invalid=False):
 
 def tips(inputs):
     """Each size field's tooltip ends with its value in both units (a field shows one unit only)."""
+    inputs = _ins(inputs)
     ins = drw().inch(inputs)
     for k in SHOWN:
         inp = inputs.itemById(k)
@@ -700,7 +900,7 @@ class Changed(adsk.core.InputChangedEventHandler):
     def notify(self, args):
         try:
             D = drw()
-            inputs = _full(args)
+            inputs = _ins(_full(args))
             iid = args.input.id
             typing[0] = args.input.objectType in (adsk.core.ValueCommandInput.classType(),
                                                   adsk.core.StringValueCommandInput.classType())
@@ -719,14 +919,26 @@ class Changed(adsk.core.InputChangedEventHandler):
                     _prev_t[0] = t
                 except Exception:
                     pass
+            elif iid in FLAGS.values():     # Dividers / Lid: the tick in the group title (the group is the input)
+                g = inputs.itemById(iid) or args.input
+                on = bool(g.isEnabledCheckBoxChecked)
+                if _was.get(iid) != on:     # ticked / unticked: open / fold it (folding by hand alone: leave it)
+                    _was[iid] = on
+                    g.isExpanded = on
             show(inputs)
+            if iid in FLAGS.values():       # the summary at once too (Validate normally follows and does the same)
+                try:
+                    o = read(inputs)
+                    show_msgs(inputs, o, check(o))
+                except Exception:
+                    pass
         except Exception:
             nm.log('small box dialog:\n' + traceback.format_exc())
 
 
 class Validate(adsk.core.ValidateInputsEventHandler):
     def notify(self, args):
-        inputs = _full(args)
+        inputs = _ins(_full(args))
         o, bad, invalid = None, None, False
         try:
             o = read(inputs)
@@ -772,7 +984,7 @@ class Created(adsk.core.CommandCreatedEventHandler):
             cmd.setDialogMinimumSize(*DIALOG_MIN)
             global note
             note = ''
-            add_inputs(cmd.commandInputs, load_last())
+            add_inputs(cmd.commandInputs, load_last(), edit=False)
             for ev, h in ((cmd.execute, Execute()), (cmd.inputChanged, Changed()), (cmd.validateInputs, Validate())):
                 ev.add(h)
                 nm.handlers.append(h)

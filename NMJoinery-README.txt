@@ -1,4 +1,4 @@
-NM Joinery - Fusion add-in (version 0.11.0)
+NM Joinery - Fusion add-in (version 0.12.0)
 ==========================================
 CNC-aware box finger joints, tab & slot and mortise & tenon joints.
 Each joint is an editable feature in the timeline: double-click it to change it.
@@ -21,8 +21,34 @@ By hand instead:
    (Older Fusion: the "Add-Ins" tab, green plus.)
 4. Switch its Run toggle on and tick "Run on Startup".
 New buttons: "NM Joint" under SOLID > MODIFY; "NM Lay Flat", "NM Sheet Stock", "NM Drawer",
-"NM Small Box", "NM Clone", "NM Cabinet", "NM Cut List" and "NM Fit Test" under SOLID > CREATE; in the Manufacture workspace "NM Sheet Setup"
-(SETUP panel) and "NM Name Trace" (2D panel).
+"NM Small Box", "NM Clone", "NM Cabinet", "NM Cut List", "NM Fit Test" and "NM Check" under SOLID > CREATE;
+in the Manufacture workspace "NM Sheet Setup" and "NM Check G-code" (SETUP panel) and "NM Name Trace" (2D panel).
+
+NEW IN 0.12.0
+- Glue gap default is now 0.3 mm per side (0.6 mm total): 0.25 was still a little tight in a real
+  glue-up. Designs you already have keep their own value. NM Fit Test now tests 0.2 / 0.25 / 0.3 / 0.35.
+- NM Sheet Setup, safer cutting:
+  - Cut-outs bigger than 50 mm (e.g. a drawer opening) get 2 tabs, so they can't come loose.
+  - Holes and cut-outs are cut first ("Through cut, inside"), before the board outlines.
+  - Tabs at least 85 mm apart on long sides (fewer tabs to sand off). All new values are fields
+    in the dialog: Least spacing, Tab cut-outs over, Tabs per cut-out, Holes first.
+  - "Post as it is": keeps the tabs or passes you changed by hand in Fusion CAM, still posts with
+    NM's header and every check, and tells you what you changed.
+  - Pre-flight check: no G-code while the timeline has an error or a lost reference, a Lay Flat copy
+    no longer matches its board, the bit is bigger than the bit the dogbones were made for, or a
+    groove would not be cut. "Post anyway (I checked the problems)" overrides it.
+  - A file that fails its check after posting is saved as DO-NOT-CUT-<name>.
+  - Measured thickness: type what your calipers say; it shows the real glue gap for that sheet.
+  - Fit log: every job is logged; mark it too tight / good / too loose in the "Fit log" group.
+  - Job sheet: an HTML page next to every G-code file (zero rule, tool, run time, a numbered
+    sheet map, parts list, suggested glue-up order, all checks). Opens on a phone, prints well.
+  - The posted file is checked for Z0 (spoilboard), nothing cut below it, every board cut free,
+    nothing outside the sheet, inch/mm, G54 and Mach4-safe comments. Long tool notes are trimmed.
+- NM Check (new): checks the whole design without changing it: bodies that are not a board
+  (two boards joined?), boards that touch without a joint, overlaps, the same name in two
+  components, timeline problems, Lay Flat problems, and a suggested glue-up order.
+- NM Check G-code (new): the same checks for any .tap / .nc file.
+- NM Lay Flat: "Name every board" engraves a name on every board, not only drawer boards.
 
 NEW IN 0.11.0
 - NM Small Box (new): a quick box in one short dialog, on the NM Drawer engine. Finger joints
@@ -85,7 +111,7 @@ NM DRAWER (SOLID > CREATE > NM Drawer)
 - OK greyed out? The red line under Units says why (e.g. a size too small for the boards) and which
   field to fix ("Fix: Box > Width"); that group opens.
 - Glue gap / side and Router bit (right below Box type): what the joints are cut for. Glue gap
-  0.2 mm per side = 0.4 mm total play (<name>_jg). Router bit: pick a tool from your Fusion tool
+  0.3 mm per side = 0.6 mm total play (<name>_jg). Router bit: pick a tool from your Fusion tool
   libraries (its number and description go into the parameter comment and the result message),
   "Document bit nmj_bit", or "Measured / typed size"; then type the caliper size (6.30 mm, 1/4 in).
   It sizes the dogbones, the bottom groove and the dados (<name>_bit). A measured size more than
@@ -353,7 +379,7 @@ NM SHEET SETUP (Manufacture > SETUP > NM Sheet Setup)
   the tab rule) and prints a plain report; exit code 1 when something needs a look.
 
 CLEARANCE (how tight the joint is)
-- Gap = clearance per side, default 0.2 mm for new designs (0.1 mm before 0.10.0).
+- Gap = clearance per side, default 0.3 mm for new designs (0.2 mm in 0.10-0.11, 0.1 mm before).
 - Global ticked = the joint uses the design parameter nmj_gap. Change nmj_gap in
   Modify > Change Parameters to loosen or tighten every joint at once.
 - Change the Gap number on one joint to set that joint on its own.

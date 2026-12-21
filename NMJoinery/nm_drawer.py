@@ -185,8 +185,8 @@ DEFAULTS = {
     # box outside minus slides: the face / space (typed or picked in the model) and what comes off the height
     'mw': '500 mm', 'mh': '150 mm',
     'name': 'Drawer', 'layout': 0, 'joints': 0, 'w': '450 mm', 'd': '400 mm', 'h': '125 mm', 't': '12 mm', 'relief': 1, 'fr': 2.0, 'top': False,
-    # glue gap per side (2 Dec 2026): fingers / tabs, bottom groove, divider dados; 0.2 mm/side = 0.4 mm total (fit test)
-    'jg': '0.2 mm',
+    # glue gap per side (2 Dec 2026): fingers / tabs, bottom groove, divider dados; 0.3 mm/side = 0.6 mm total (21 Dec: 0.25 was still a little tight)
+    'jg': '0.3 mm',
     # router bit (2 Dec 2026): the drawer's own, so two sets cut with different bits each keep theirs. 'nmj_bit' =
     # follow the document's bit (what drawers did before). bitname: the tool picked from the NM Shop Library
     # ("T3: Amana 46170-K ..."), '' = a typed size
@@ -310,7 +310,7 @@ COMMENTS = {
     'w': 'outside width (left to right)', 'd': 'outside depth (front to back)', 'h': 'outside height (sides)',
     't': 'board thickness (sides, front, back)', 'bt': 'bottom thickness', 'tt': 'top thickness',
     'gd': 'groove depth into the sides', 'gh': 'groove: bottom edge of the sides to the bottom panel',
-    'jg': 'glue gap per side (fingers, tabs, grooves, dados; 0.2 mm = 0.4 mm total play)',
+    'jg': 'glue gap per side (fingers, tabs, grooves, dados; 0.3 mm = 0.6 mm total play)',
     'bit': 'router bit diameter (dogbones / T-bones, groove and dado widths)',
     'gg': 'groove clearance per side (above and below the panel)', 'gw': 'groove width (bottom + clearance, at least the bit)', 'ge': 'room at the panel edges (groove / dado ends)',
     'gc': 'bottom panel corner chamfer (clears the round groove ends the bit leaves)',
@@ -341,17 +341,26 @@ COMMENTS = {
     'lgd': 'sliding lid: groove depth into the walls',
     'lgt': 'sliding lid: slide gap, the TOTAL play of the lid edge in its groove (half above, half below it)',
     'lg': 'sliding lid: play per side in the groove, above and below the lid edge (half the slide gap)',
+    'lsp': 'sliding lid: side play PER SIDE between each lid edge and its groove bottom (total side-to-side play = 2 x '
+           'this; a board thicker than typed makes the grooves deeper and the play bigger)',
     'lgw': 'sliding lid: groove width as cut (lid edge + 2 x play, at least the bit)',
     'lz': 'sliding lid: groove bottom, up from the bottom edge of the walls',
     'lzb': 'sliding lid: underside of the lid',
     'lh': 'sliding lid: height of the lowered front (and back) wall the lid slides over',
-    'lc': 'sliding lid: corner chamfer at the stop end (clears the round groove corners the bit leaves)',
+    'lc': 'sliding lid: corner chamfer at the stop end (clears the round groove corners the bit leaves; follows '
+          'the end room ge and the side play lsp)',
     'lr': 'sliding lid: corner round at the stop end, the smallest radius that clears what the chamfer lc clears '
           '(the round ends the bit leaves where the grooves stop)',
     'lpw': 'sliding lid finger pull: slot width along the slide (its ends round, radius half this)',
     'lpd': 'sliding lid finger pull: slot depth into the lid top',
     'lpe': 'sliding lid finger pull: slot in from the lid end it slides out at',
-    'lpl': 'sliding lid finger pull: slot length across the lid (50 mm, less on a narrow lid)',
+    'lpl': 'sliding lid finger pull: slot length across the lid (50 mm, less on a narrow lid); scooped pull: the '
+           'scoop width across',
+    'lsl': 'sliding lid scooped pull: scoop length along the slide (its end rim {lpe} in from the lid end)',
+    'lse': 'sliding lid scooped pull: deepest point in from the scoop end rim (1/4 of its length: steep end wall, '
+           'long gentle inner slope)',
+    'lsr': 'sliding lid scooped pull: height above the lid top of the line the scoop section turns round (the side '
+           'walls are arcs of radius {lsr} + depth, so the scoop is {lpl} wide where it is {lpd} deep)',
     'fw': 'target finger width (the count follows each edge: an odd number of equal fingers, about this wide)',
 }
 
@@ -366,18 +375,26 @@ def mm_in(x):
 PULL_END = 12.0     # mm: the finger pull slot starts this far in from the lid end (parameter lpe)
 # Round lid stop corners (14 Dec). Why the chamfer lc exists: where a lid groove stops inside a wall, the bit leaves
 # its end corners round (radius bit / 2, in the wall's own plane). Seen from above, from the lid corner that keeps out
-# a strip p = lgd - ge deep (the part of the lid edge inside that groove) and q = bit / 2 - ge + 0.3 mm long, either
-# way round: lc = p + q is the 45 deg cut through the far corner (p, q). A round of radius R clears the point (p, q)
-# when (R - p)^2 + (R - q)^2 >= R^2, so the smallest R = p + q + sqrt(2 p q) = lc + sqrt(2 p q) (12.45 mm for the
-# 1/4" bit and a 6 mm groove; 1.67 x lc). Both are hidden under the walls when the lid is in (they reach in 3.7 mm
-# along the diagonal, less than p both ways). A convex round: any bit cuts it.
-LID_ROUND = ('{lc} + 1 mm * sqrt(2 * max({lgd} - {ge}; 0 mm) / 1 mm * max({bit} / 2 - {ge} + 0.3 mm; 0 mm) / 1 mm)')
+# a strip p = lgd - ge deep (the lid's stop end inside the stop wall's groove: that end stops {ge} short of its bottom)
+# and q = bit / 2 - lsp + 0.3 mm long (the round groove end reaches bit / 2 in from the side groove bottom; the lid's
+# side edge stops {lsp} short of that), or either way round (the round end in the side wall): p' = lgd - lsp deep,
+# q' = bit / 2 - ge + 0.3 mm long. p + q = p' + q', so lc = p + q is the 45 deg cut through both far corners. A round
+# of radius R clears a point (p, q) when (R - p)^2 + (R - q)^2 >= R^2, so the smallest R = p + q + sqrt(2 p q) =
+# lc + sqrt(2 p q), with the larger of p q and p' q' (12.45 mm for the 1/4" bit, a 6 mm groove and lsp = ge; 1.67 x lc).
+# 16 Dec: the side edges stop {lsp} (side play, default 0.3 mm) short, the stop end still {ge}; before, {ge} both ways
+# and the two points were one. Both are hidden under the walls when the lid is in (the walls' inside corner, p x p'
+# from the lid corner, stays outside the cut). A convex round: any bit cuts it.
+LID_ROUND = ('{lc} + 1 mm * sqrt(2 * max(max({lgd} - {ge}; 0 mm) / 1 mm * max({bit} / 2 - {lsp} + 0.3 mm; 0 mm) / 1 mm; '
+             'max({lgd} - {lsp}; 0 mm) / 1 mm * max({bit} / 2 - {ge} + 0.3 mm; 0 mm) / 1 mm))')
+LID_CHAMFER = '{lgd} - {ge} - {lsp} + {bit} / 2 + 0.3 mm'      # lc = p + q (before 16 Dec: {lgd} - 2 * {ge} + ...)
 
 
-def lid_round_mm(lgd, bit, ge=1.0):
-    """LID_ROUND in mm (check / tests)."""
-    p, q = max(lgd - ge, 0.0), max(bit / 2 - ge + 0.3, 0.0)
-    return p + q + math.sqrt(2 * p * q)
+def lid_round_mm(lgd, bit, ge=1.0, lsp=None):
+    """LID_ROUND in mm (check / tests). lsp: the side play per side (None = ge, boxes before 16 Dec)."""
+    lsp = ge if lsp is None else lsp
+    lc = lgd - ge - lsp + bit / 2 + 0.3
+    pq = max(max(lgd - ge, 0.0) * max(bit / 2 - lsp + 0.3, 0.0), max(lgd - lsp, 0.0) * max(bit / 2 - ge + 0.3, 0.0))
+    return lc + math.sqrt(2 * pq)
 
 
 def lid_pull(o):
@@ -385,9 +402,58 @@ def lid_pull(o):
     return lid_kind(o) == 'slide' and bool(o.get('lpull'))
 
 
+# Scooped pull (16 Dec 2026): instead of the flat-floored slot, a smooth thumb dish. Along the slide its section is two
+# arcs that meet level at the deepest point: a long flat arc from the inner rim (the thumb slides in) and a short, steeper
+# one up to the end rim, {lpe} in from the lid end. Deepest point {lse} = 1/4 of the length {lsl} in from the end rim.
+# That section is turned round a line along the slide {lsr} above the lid top (a revolve cut), so every section across is
+# an arc too: the walls slope all round (no vertical wall anywhere), the outline is a smooth rounded "thumbnail", widest
+# ({lpl}) where it is deepest ({lpd} = 1/3 of the lid). One sketch + one revolve, all dimensioned from parameters, so it
+# follows Change Parameters. Cut with the job's flat bit by a 3D toolpath (NM Sheet Setup "Scooped pull").
+SCOOP_LEN = '38 mm'     # default length along the slide (12 mm lid: 4 mm deep, end wall 46 deg, inner slope 16 deg)
+SCOOP_DEEP = 0.25       # deepest point at this share of the length, from the end rim
+SCOOP_END_MAX = 60.0    # deg: the end wall at most this steep (a thumb must still get under it; the bit leaves steps)
+SCOOP_SIDE_MAX = 45.0   # deg: the side walls at most this steep where the scoop is deepest
+
+
+def lid_scoop(o):
+    """The finger pull is a scooped dish (NM Small Box 'Scooped pull'), not the flat slot."""
+    return lid_pull(o) and bool(o.get('lscoop'))
+
+
+def _wall_deg(run, d):
+    """Angle (deg) at the rim of an arc that is level at depth d and reaches the top run further on."""
+    if run <= 0 or d <= 0:
+        return 90.0
+    return math.degrees(math.asin(min(1.0, 2.0 * d * run / (run * run + d * d))))
+
+
+def scoop_mm(lsl, lpd, lpl):
+    """The scoop in numbers (mm, deg) from its length, depth and width: end / inner run, their arc radii, the turning
+    radius height lsr, the wall angles at the rim (end, inner slope, sides where deepest)."""
+    le = SCOOP_DEEP * lsl
+    li = lsl - le
+    u = lpl / 2.0
+    out = {'le': le, 'li': li, 're': (le * le + lpd * lpd) / (2 * lpd) if lpd > 0 else 0.0,
+           'ri': (li * li + lpd * lpd) / (2 * lpd) if lpd > 0 else 0.0,
+           'lsr': u * u / (2 * lpd) - lpd / 2 if lpd > 0 else 0.0,
+           'end_deg': _wall_deg(le, lpd), 'inner_deg': _wall_deg(li, lpd), 'side_deg': _wall_deg(u, lpd)}
+    return out
+
+
+def scoop_min_len(lpd):
+    """The shortest scoop whose end wall is at most SCOOP_END_MAX: run le >= lpd * k (2 k / (k^2 + 1) = sin)."""
+    s = math.sin(math.radians(SCOOP_END_MAX))
+    return lpd * (1 + math.sqrt(1 - s * s)) / s / SCOOP_DEEP
+
+
+def scoop_min_width(lpd):
+    s = math.sin(math.radians(SCOOP_SIDE_MAX))
+    return 2 * lpd * (1 + math.sqrt(1 - s * s)) / s
+
+
 def pull_across(o):
     """{key} expression of the sliding lid's width across the slide (the slot length is a share of it)."""
-    return ('{d} - 2 * {t} + 2 * {lgd} - 2 * {ge}' if lid_x(o) else '{w} - 2 * {t} + 2 * {lgd} - 2 * {ge}')
+    return ('{d} - 2 * {t} + 2 * {lgd} - 2 * {lsp}' if lid_x(o) else '{w} - 2 * {t} + 2 * {lgd} - 2 * {lsp}')
 
 
 def pull_slot(o):
@@ -468,6 +534,17 @@ def bit_comment(o):
     if (o.get('bit') or 'nmj_bit').strip() == 'nmj_bit':
         return 'router bit: follows the document bit nmj_bit (dogbones, groove, dados)'
     return 'router bit %s, no tool picked (dogbones, groove, dados)' % o['bit']
+
+
+def jg_comment(e):
+    """Parameter comment for <name>_jg from its value: 'glue gap per side (0.125 mm = 0.25 mm total play; fingers,
+    tabs, grooves, dados)'. Not a size (no design yet, a typo): the plain words."""
+    try:
+        x = nm.design().unitsManager.evaluateExpression(e, 'mm') * 10
+        f = lambda v: ('%.3f' % v).rstrip('0').rstrip('.') or '0'
+        return 'glue gap per side (%s mm = %s mm total play; fingers, tabs, grooves, dados)' % (f(x), f(2 * x))
+    except Exception:
+        return COMMENTS['jg']
 
 
 def bit_nom_mm(o):
@@ -1180,7 +1257,7 @@ def check(o):
     v = {k: um.evaluateExpression(o[k], 'mm') * 10 for k in VALUE_KEYS}      # Fusion gives cm
     out = bit_problems(o)
     if needs_jg(o) and not 0 <= v['jg'] <= 1:
-        out.append('Glue gap per side must be 0 to 1 mm (0.2 mm = 0.4 mm total play).')
+        out.append('Glue gap per side must be 0 to 1 mm (0.3 mm = 0.6 mm total play).')
     if o['size'] == MINUS:
         for k, label in (('mw', 'Width'), ('mh', 'Height'), ('sl', 'Slide length')):
             if v[k] <= 0:
@@ -1272,15 +1349,22 @@ def check(o):
         if lzb - lg < zb + 10:
             out.append('The sliding lid sits too low for this height: a taller box, a narrower groove or less '
                        'material above the groove.')
+        sp = um.evaluateExpression(o['lsp'], 'mm') * 10 if o.get('lsp') else 1.0     # side play / side (else {ge})
+        if o.get('lsp') and not -1e-9 <= sp <= 2 + 1e-9:
+            out.append('Lid side play per side must be 0 to 2 mm (0.3 mm = 0.6 mm total play).')
+        elif lv['lgd'] - 2 * sp < 2 - 1e-6:
+            out.append('Lid side play: pushed to one side, the lid edge is only %s in the other groove (groove depth '
+                       '- 2 x side play); it needs at least 2 mm. Less side play or deeper grooves.'
+                       % mm_in(max(lv['lgd'] - 2 * sp, 0)))
         if lid_butt(o) and o.get('lround'):
-            R = lid_round_mm(lv['lgd'], bit_mm(o))
-            across = (v['d'] if lid_x(o) else v['w']) - 2 * v['t'] + 2 * lv['lgd'] - 2
+            R = lid_round_mm(lv['lgd'], bit_mm(o), 1.0, sp)
+            across = (v['d'] if lid_x(o) else v['w']) - 2 * v['t'] + 2 * lv['lgd'] - 2 * sp
             if 2 * R > across - 2:
                 out.append('Round lid corners: radius %s does not fit a %s wide lid. Untick Round lid corners (a '
                            'chamfer instead), or a wider box.' % (mm_in(R), mm_in(across)))
         if lid_pull(o):       # the slot is in the lid top; Lay Flat lays that face up, so it needs a one-sided lid
             pw, bit = um.evaluateExpression(o['lpw'], 'mm') * 10, bit_mm(o)
-            across = (v['d'] if lid_x(o) else v['w']) - 2 * v['t'] + 2 * lv['lgd'] - 2
+            across = (v['d'] if lid_x(o) else v['w']) - 2 * v['t'] + 2 * lv['lgd'] - 2 * sp
             pl = min(50.0, max(0.4 * across, across - 40))              # as the parameter lpl
             if lid_x(o):
                 along = v['w'] - ((v['t'] - lv['lgd'] + 1) if lid_butt(o) else 0)
@@ -1290,6 +1374,23 @@ def check(o):
                 out.append('Finger pull: with a lid groove narrower than the lid, the finger pull would face the '
                            'spoilboard (Lay Flat lays the lid\'s underside rabbets up). Make Lid groove the lid '
                            'thickness, %s, or untick Finger pull.' % mm_in(v['t']))
+            elif lid_scoop(o):
+                sl, d = um.evaluateExpression(o.get('lsl') or SCOOP_LEN, 'mm') * 10, v['t'] / 3   # lpd = {lt} / 3
+                tongue = lv['lgd'] - sp                                 # the lid edge inside each groove ({lsp})
+                if sl < scoop_min_len(d) - 1e-6:
+                    out.append('Scooped pull: a %s long scoop is too short for its %s depth: the end wall would be '
+                               'steeper than %g deg. Make Scoop length at least %s.'
+                               % (mm_in(sl), mm_in(d), SCOOP_END_MAX, mm_in(math.ceil(scoop_min_len(d)))))
+                elif pl < scoop_min_width(d) - 1e-6:
+                    out.append('Scooped pull: the lid is too narrow, the scoop would be only %s wide for %s depth (side '
+                               'walls steeper than %g deg). A wider box, or untick Scooped pull.'
+                               % (mm_in(pl), mm_in(d), SCOOP_SIDE_MAX))
+                elif pl > across - 2 * tongue - 6 + 1e-6:
+                    out.append('Scooped pull: the %s wide scoop comes within 3 mm of the lid grooves (the lid edges in '
+                               'them must stay full thickness). A wider box, or untick Scooped pull.' % mm_in(pl))
+                elif PULL_END + sl > along / 2:
+                    out.append('Scooped pull: a %s long scoop %g mm in from the end takes more than half the lid, which '
+                               'is %s long. A shorter scoop.' % (mm_in(sl), PULL_END, mm_in(along)))
             elif pw < bit + 1 - 1e-6:
                 out.append('Finger pull width must be at least the bit + 1 mm = %g mm (%.2f in), so the bit cuts its '
                            'round ends.' % (round(bit + 1, 2), (bit + 1) / 25.4))
@@ -1721,8 +1822,9 @@ def lid_boards(o, m, up, pre, rabbet, sides):
     Sliding: grooves {lgw} wide ({lw} + 2 x {lg} play, at least the bit), {lgd} deep, {la} below the top of the walls;
     along Y (lid_x False): through = in both sides, open at the front and back; butt = in both sides and the back, open
     at the front. Along X: the same in the front and back walls, butt stopping in the left side (open at the right). The lid
-    edge (thickness {lw}) rests {lg} above the groove bottom, its edges stop {ge} short of the groove bottoms (sideways
-    play, as the bottom panel). {lw} < {lt}: the edges are rabbeted on the UNDERSIDE (tongue flush with the lid top), so
+    edge (thickness {lw}) rests {lg} above the groove bottom, its side edges stop {lsp} short of the groove bottoms
+    (side play per side, 16 Dec; before: {ge}, as the bottom panel), a butt lid's stop end {ge} short. {lw} < {lt}:
+    the edges are rabbeted on the UNDERSIDE (tongue flush with the lid top), so
     the rabbets face the inside: Lay Flat puts that face up and the CNC cuts them from above; the thick middle hangs
     below the groove, so the lowered walls ({lh} = lid underside - {lg}) let it slide over them. Butt: the two corners
     at the stop end chamfered {lc} (the bit leaves the groove's corners round), as the grooved bottom's corners."""
@@ -1734,11 +1836,11 @@ def lid_boards(o, m, up, pre, rabbet, sides):
     butt, along_x = lid_butt(o), lid_x(o)
     if along_x:               # grooves in the front and back (+ the left side: butt); the lid stops at the left
         x0, x1 = ('{t} - {lgd} + {ge}' if butt else '0', '{w}')
-        y0, y1 = '{t} - {lgd} + {ge}', '{d} - {t} + {lgd} - {ge}'
+        y0, y1 = '{t} - {lgd} + {lsp}', '{d} - {t} + {lgd} - {lsp}'
         m.box('Lid groove', '{t} - {lgd}' if butt else '-1 mm', '{t} - {lgd}', '{w} + 1 mm', '{d} - {t} + {lgd}',
               '{lz}', '{lz} + {lgw}', CUT, sides(*(('Front', 'Back', 'Left') if butt else ('Front', 'Back'))))
     else:                     # grooves in the sides (+ the back: butt); the lid stops at the back
-        x0, x1 = '{t} - {lgd} + {ge}', '{w} - {t} + {lgd} - {ge}'
+        x0, x1 = '{t} - {lgd} + {lsp}', '{w} - {t} + {lgd} - {lsp}'
         y0, y1 = '0', '{d} - {t} + {lgd} - {ge}' if butt else '{d}'
         m.box('Lid groove', '{t} - {lgd}', '-1 mm', '{w} - {t} + {lgd}', '{d} - {t} + {lgd}' if butt else '{d} + 1 mm',
               '{lz}', '{lz} + {lgw}', CUT, sides(*(('Left', 'Right', 'Back') if butt else ('Left', 'Right'))))
@@ -1757,24 +1859,29 @@ def lid_boards(o, m, up, pre, rabbet, sides):
     if rabbet:                # underside rabbets: the lid edge = the groove width
         z0, z1 = '{lzb} - 1 mm', '{lzb} + {lt} - {lw}'
         parts = sides('Lid')
+        # the thick middle clears the wall inside faces by {ge}, at least the side play (it moves that far sideways)
         if along_x:
-            m.box('Lid rabbet front', '-1 mm', '{t} - {lgd} - 1 mm', '{w} + 1 mm', '{t} + {ge}', z0, z1, CUT, parts)
-            m.box('Lid rabbet back', '-1 mm', '{d} - {t} - {ge}', '{w} + 1 mm', '{d} - {t} + {lgd} + 1 mm', z0, z1, CUT,
-                  parts)
+            m.box('Lid rabbet front', '-1 mm', '{t} - {lgd} - 1 mm', '{w} + 1 mm', '{t} + max({ge}; {lsp})', z0, z1,
+                  CUT, parts)
+            m.box('Lid rabbet back', '-1 mm', '{d} - {t} - max({ge}; {lsp})', '{w} + 1 mm', '{d} - {t} + {lgd} + 1 mm',
+                  z0, z1, CUT, parts)
             if butt:
                 m.box('Lid rabbet left', '-1 mm', '{t} - {lgd} - 1 mm', '{t} + {ge}', '{d} - {t} + {lgd} + 1 mm',
                       z0, z1, CUT, parts)
         else:
-            m.box('Lid rabbet left', '{t} - {lgd} - 1 mm', '-1 mm', '{t} + {ge}', '{d} + 1 mm', z0, z1, CUT, parts)
-            m.box('Lid rabbet right', '{w} - {t} - {ge}', '-1 mm', '{w} - {t} + {lgd} + 1 mm', '{d} + 1 mm', z0, z1, CUT,
+            m.box('Lid rabbet left', '{t} - {lgd} - 1 mm', '-1 mm', '{t} + max({ge}; {lsp})', '{d} + 1 mm', z0, z1, CUT,
                   parts)
+            m.box('Lid rabbet right', '{w} - {t} - max({ge}; {lsp})', '-1 mm', '{w} - {t} + {lgd} + 1 mm', '{d} + 1 mm',
+                  z0, z1, CUT, parts)
             if butt:
                 m.box('Lid rabbet back', '{t} - {lgd} - 1 mm', '{d} - {t} - {ge}', '{w} - {t} + {lgd} + 1 mm',
                       '{d} + 1 mm', z0, z1, CUT, parts)
     pull = []
-    if lid_pull(o):           # the finger pull slot in the top; Lay Flat lays this lid top up (attribute faceup)
+    if lid_scoop(o):          # the scooped pull: a dish in the top; Lay Flat lays this lid top up (attribute faceup)
+        pull = scoop_cut(o, m, up, pre, sides('Lid'))
+    elif lid_pull(o):         # the finger pull slot in the top; Lay Flat lays this lid top up (attribute faceup)
         pull = pull_cut(o, m, up, pre, sides('Lid'))
-    lgw, lw, lg, lt = v('lgw'), v('lw'), v('lg'), v('lt')
+    lgw, lw, lg, lt, sp = v('lgw'), v('lw'), v('lg'), v('lt'), v('lsp')
     words = {(False, False): ('through (slides out at the front or the back)', 'two sides', 'the front and back are'),
              (False, True): ('butt (slides in at the front, stops in the back wall)', 'sides and the back',
                              'the front is'),
@@ -1788,12 +1895,12 @@ def lid_boards(o, m, up, pre, rabbet, sides):
         gap = '%s play per side in the groove (the slide gap, %slg)' % (mm_in(lg), pre)
     out = ['Sliding lid, %s: grooves %s wide x %s deep, %s below the top of the walls, in the %s'
            % (words[0], mm_in(lgw), mm_in(v('lgd')), mm_in(v('la')), words[1]),
-           'Lid %g x %g x %g mm (%s x %s x %s in): %s; its edges stop %s short of the groove bottoms; %s %s high so '
+           'Lid %g x %g x %g mm (%s x %s x %s in): %s; side play %s per side (%slsp), %s total; %s %s high so '
            'the lid slides over' % (lx, ly, round(lt, 1), '%.2f' % (lx / 25.4), '%.2f' % (ly / 25.4),
-                                    '%.2f' % (lt / 25.4), gap, mm_in(v('ge')), words[2], mm_in(v('lh')))]
+                                    '%.2f' % (lt / 25.4), gap, mm_in(sp), pre, mm_in(2 * sp), words[2], mm_in(v('lh')))]
     if rabbet:
         out.append('Lid edges rabbeted on the underside to %s (the groove width), %s wide: Lay Flat puts that face up'
-                   % (mm_in(lw), mm_in(v('lgd'))))
+                   % (mm_in(lw), mm_in(v('lgd') - sp + max(v('ge'), sp))))
     if butt and o.get('lround'):
         out.append('Lid corners at the stop end rounded, radius %s (%slr): clears the round groove ends the bit '
                    'leaves, as the %s chamfer would' % (mm_in(v('lr')), pre, mm_in(v('lc'))))
@@ -1846,6 +1953,124 @@ def pull_cut(o, m, up, pre, parts):
             'deep (1/3 of the lid), %s in from the end (%slpw / %slpl / %slpd / %slpe); %s'
             % ('right' if lid_x(o) else 'front', mm_in(v('lpw')), mm_in(v('lpl')), mm_in(v('lpd')), mm_in(v('lpe')),
                pre, pre, pre, pre, laid)]
+
+
+def _mark_faceup(m):
+    """The lid lies top up in Lay Flat (FACEUP 'outside'). Returns the words for the result line."""
+    try:
+        m.body('Lid').attributes.add(FACEUP[0], FACEUP[1], 'outside')
+        return 'the lid is marked to lie top up in Lay Flat, so the CNC cuts it from above'
+    except Exception:
+        nm.log('lid faceup attribute failed:\n' + traceback.format_exc())
+        return 'NOTE: the lid could not be marked top up for Lay Flat (see nmj_log.txt): check the pull faces up'
+
+
+def _sketch_axes(sk):
+    """[(world axis 0/1/2, sign)] of the sketch's x and y directions (a sketch on a construction plane through the
+    world axes, or offset from one)."""
+    out = []
+    for v in (sk.xDirection, sk.yDirection):
+        c = (v.x, v.y, v.z)
+        i = max(range(3), key=lambda k: abs(c[k]))
+        out.append((i, 1 if c[i] > 0 else -1))
+    return out
+
+
+def scoop_cut(o, m, up, pre, parts):
+    """The scooped finger pull of a sliding lid (lid_scoop): one sketch on the vertical plane down the middle of the
+    lid along the slide, one revolve cut of the lid. Section (s = along the slide, z up): end rim P_e at {lpe} from the
+    pull end on the lid top, deepest point P_d {lse} further in and {lpd} down, inner rim P_i {lsl} in from P_e; two
+    arcs P_i-P_d and P_d-P_e, each centred on the vertical through P_d (so they meet level, tangent, and each is fixed by
+    its two ends); closed 1 mm above the top. Turned +-80 deg round the line {lsr} above the top through the section
+    (only the lid is cut). Returns the result lines."""
+    along_x = lid_x(o)
+    top, deep, cap, axz = '{lzb} + {lt}', '{lzb} + {lt} - {lpd}', '{lzb} + {lt} + 1 mm', '{lzb} + {lt} + {lsr}'
+    if along_x:               # slides along X, pull end on the right (x = w); the section plane y = d / 2
+        se, sd, si = '{w} - {lpe}', '{w} - {lpe} - {lse}', '{w} - {lpe} - {lsl}'
+        base, off, cut_axis, s_axis = m.comp.xZConstructionPlane, '{d} / 2', 1, 0
+    else:                     # slides along Y, pull end at the front (y = 0); the section plane x = w / 2
+        se, sd, si = '{lpe}', '{lpe} + {lse}', '{lpe} + {lsl}'
+        base, off, cut_axis, s_axis = m.comp.yZConstructionPlane, '{w} / 2', 0, 1
+    cps = m.comp.constructionPlanes
+    ci = cps.createInput()
+    ci.setByOffset(base, VI(m.x(off)))
+    cp = cps.add(ci)
+    want = m.ev(m.x(off))
+    got = (cp.geometry.origin.x, cp.geometry.origin.y, cp.geometry.origin.z)[cut_axis]
+    if abs(got - want) > 1e-6:             # the base plane's normal points the other way: offset the other way
+        cp.deleteMe()
+        ci = cps.createInput()
+        ci.setByOffset(base, VI('-(%s)' % m.x(off)))
+        cp = cps.add(ci)
+    cp.name = 'Lid scoop section plane'
+    cp.isLightBulbOn = False
+    sk = m.comp.sketches.add(cp)
+    sk.name = 'Sk Lid scooped pull'
+    ax = _sketch_axes(sk)
+
+    def sx(s, z):             # world (s along the slide, z) -> signed sketch-space expressions (X, Y)
+        w = {s_axis: m.x(s), 2: m.x(z)}
+        return tuple(w[i] if sg > 0 else '-(%s)' % w[i] for i, sg in ax)
+
+    def pt(s, z):
+        X, Y = sx(s, z)
+        p = sk.sketchPoints.add(P3(m.ev(X), m.ev(Y), 0))
+        m.place(sk, p, X, Y)
+        return p
+    pe, pd, pi = pt(se, top), pt(sd, deep), pt(si, top)
+    qe, qi = pt(se, cap), pt(si, cap)
+    ae, ai = pt(se, axz), pt(si, axz)
+    L = sk.sketchCurves.sketchLines
+    L.addByTwoPoints(pe, qe)
+    L.addByTwoPoints(qe, qi)
+    L.addByTwoPoints(qi, pi)
+    axis = L.addByTwoPoints(ae, ai)
+    axis.isConstruction = True
+    gc = sk.geometricConstraints
+    for a, b in ((pi, pd), (pd, pe)):        # each arc: from its rim to the deepest point, centre over the deepest point
+        ga, gb, g0 = a.geometry, b.geometry, pd.geometry
+        # the centre lies on the line through P_d square to the lid top, equidistant from both ends
+        n = (ga.x - gb.x, ga.y - gb.y)
+        if ax[0][0] == 2:     # sketch x is the vertical: the centre has P_d's sketch y
+            cy = g0.y
+            cx = ((ga.x ** 2 - gb.x ** 2) + (ga.y - cy) ** 2 - (gb.y - cy) ** 2) / (2 * n[0])
+        else:
+            cx = g0.x
+            cy = ((ga.y ** 2 - gb.y ** 2) + (ga.x - cx) ** 2 - (gb.x - cx) ** 2) / (2 * n[1])
+        r = math.hypot(ga.x - cx, ga.y - cy)
+        mid = P3(cx + (ga.x + gb.x - 2 * cx) / 2, cy + (ga.y + gb.y - 2 * cy) / 2, 0)
+        k = math.hypot(mid.x - cx, mid.y - cy)
+        mid = P3(cx + (mid.x - cx) * r / k, cy + (mid.y - cy) * r / k, 0)
+        arc = sk.sketchCurves.sketchArcs.addByThreePoints(ga, mid, gb)
+        for e, p in ((arc.startSketchPoint, a), (arc.endSketchPoint, b)):
+            if e.geometry.distanceTo(p.geometry) > e.geometry.distanceTo((b if p is a else a).geometry):
+                p = b if p is a else a
+            gc.addCoincident(e, p)
+        if ax[0][0] == 2:
+            gc.addHorizontalPoints(arc.centerSketchPoint, pd)
+        else:
+            gc.addVerticalPoints(arc.centerSketchPoint, pd)
+    prof = None
+    for i in range(sk.profiles.count):
+        p = sk.profiles.item(i)
+        if prof is None or p.areaProperties().area < prof.areaProperties().area:
+            prof = p
+    rv = m.comp.features.revolveFeatures
+    ri = rv.createInput(prof, axis, CUT)
+    ri.setAngleExtent(True, VI('160 deg'))
+    ri.participantBodies = parts
+    f = rv.add(ri)
+    f.name = 'Lid scooped pull'
+    laid = _mark_faceup(m)
+    v = lambda k: up.itemByName(pre + k).value * 10
+    q = scoop_mm(v('lsl'), v('lpd'), v('lpl'))
+    return ['Scooped finger pull in the lid top at the %s end: a smooth dish %s long (along the slide) x %s wide, %s '
+            'deep (1/3 of the lid) at its deepest point %s in from its end rim, which is %s in from the lid end; '
+            'walls slope all round: end wall %.0f deg, inner slope %.0f deg (the thumb slides in), sides up to %.0f '
+            'deg (%slsl / %slpl / %slpd / %slpe); cut with a 3D toolpath by the job\'s bit (NM Sheet Setup "Scooped '
+            'pull"), light sanding after; %s'
+            % ('right' if along_x else 'front', mm_in(v('lsl')), mm_in(v('lpl')), mm_in(v('lpd')), mm_in(v('lse')),
+               mm_in(v('lpe')), q['end_deg'], q['inner_deg'], q['side_deg'], pre, pre, pre, pre, laid)]
 
 
 def build(o):
@@ -1911,7 +2136,8 @@ def build(o):
     if slide:
         same_lw = abs(um.evaluateExpression(o['lw'], 'mm') - um.evaluateExpression(o['t'], 'mm')) < 1e-6
         rabbet = not same_lw                                 # a narrower groove: the lid edges are rabbeted
-        params += [('lw', '{lt}' if same_lw else o['lw']), ('la', o['la']), ('lgd', o['lgd'])]
+        params += [('lw', '{lt}' if same_lw else o['lw']), ('la', o['la']), ('lgd', o['lgd']),
+                   ('lsp', o.get('lsp') or '{ge}')]         # side play / side (16 Dec; no setting: {ge}, as before)
         if o.get('lgt'):      # Small Box: the slide gap is the total play; lg = the play per side
             params += [('lgt', o['lgt']), ('lg', '{lgt} / 2')]
         else:                 # per side (Small Boxes before the total, 13 Dec) / no setting: the glue gap
@@ -1921,13 +2147,18 @@ def build(o):
                    ('lzb', '{lz} + {lg} + {lw} - {lt}'),     # lid underside: its edge rests on the groove bottom + play
                    ('lh', '{lzb} - {lg}')]                   # front (+ back) wall top: the lid slides over it
         if butt:              # the groove turns the back corners: the bit leaves them round
-            params.append(('lc', '{lgd} - 2 * {ge} + {bit} / 2 + 0.3 mm'))
+            params.append(('lc', LID_CHAMFER))
             if o.get('lround'):
                 params.append(('lr', LID_ROUND))
         if lid_pull(o):       # finger pull slot in the lid top: 1/3 of the lid deep, 50 mm long (less if narrow)
             W = pull_across(o)
-            params += [('lpw', o['lpw']), ('lpd', '{lt} / 3'), ('lpe', '%g mm' % PULL_END),
-                       ('lpl', 'min(50 mm; max(0.4 * (%s); %s - 40 mm))' % (W, W))]
+            lpl = ('lpl', 'min(50 mm; max(0.4 * (%s); %s - 40 mm))' % (W, W))
+            if lid_scoop(o):  # scooped: a dish {lsl} long, {lpl} wide, {lpd} deep (no slot width {lpw})
+                params += [('lsl', o.get('lsl') or SCOOP_LEN), ('lpd', '{lt} / 3'), ('lpe', '%g mm' % PULL_END), lpl,
+                           ('lse', '%g * {lsl}' % SCOOP_DEEP),
+                           ('lsr', '1 mm * (({lpl} / 2 / 1 mm) * ({lpl} / 2 / 1 mm) / (2 * {lpd} / 1 mm)) - {lpd} / 2')]
+            else:
+                params += [('lpw', o['lpw']), ('lpd', '{lt} / 3'), ('lpe', '%g mm' % PULL_END), lpl]
     if nfb or nlr:
         params += [('vt', o['vt']), ('vd', o['vd']), ('vdrop', o['vdrop'])]
         narrow = (um.evaluateExpression(o['vt'], 'mm') + 2 * um.evaluateExpression(o['jg'], 'mm')
@@ -1956,7 +2187,7 @@ def build(o):
     for k, e in params:
         c = ('face past the left box side' if k == 'es' and o.get('er') else
              'false front past the left box side' if k == 'fs' and o.get('ffr') else
-             bit_comment(o) if k == 'bit' else COMMENTS.get(k)) or (
+             bit_comment(o) if k == 'bit' else jg_comment(e) if k == 'jg' else COMMENTS.get(k)) or (
             '%s divider %s: centre from the %s' % (
             'front-to-back' if k.startswith('vx') else 'left-to-right', k[2:], 'left' if k.startswith('vx') else 'front'))
         up.add(pre + k, VI(exp(e)), 'mm', '%s: %s' % (o['name'], c))
@@ -2243,7 +2474,7 @@ TIPS = {
                   'your caliper reads over it. It must stay within 0.5 mm of the picked bit (a bigger difference '
                   'means another bit or a typo, so OK goes off).',
     'jg': 'Glue gap (joint clearance) PER SIDE: each finger / tab is this much smaller on each side and its notch '
-          'this much bigger, so the total play is twice this (0.2 mm = 0.4 mm, best in the 1 Dec fit test). Also used '
+          'this much bigger, so the total play is twice this (0.3 mm = 0.6 mm; 0.25 was still a little tight in the 20 Dec glue-up). Also used '
           'for the bottom groove and the divider dados. Parameter <name>_jg: Change Parameters changes it later.',
     'fr': 'Finger and tab width = this x the board thickness (2 = twice the board; 2.5 or 3 = wider fingers). '
           'A low side still gets at least 3 fingers, so they come out narrower there (the result says so).',

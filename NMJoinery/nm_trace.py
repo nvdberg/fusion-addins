@@ -299,7 +299,9 @@ def tools(cam):
         except Exception:
             nm.log('name trace: libraries:\n' + traceback.format_exc())
     num = lambda t: json.loads(t.toJson()).get('post-process', {}).get('number') or 0
-    for t, where in sorted(_tools, key=lambda x: num(x[0]) == 0):   # numbered tools before T0 ones
+    shop = [x for x in _tools if x[1].startswith('NM Shop Library')]
+    # 15 Dec 2026 (user): with your NM Shop Library, only its V-bits (vendor catalogues number every tool T1)
+    for t, where in sorted(shop or _tools, key=lambda x: (num(x[0]) == 0, num(x[0]) if shop else 0)):
         add(t, where)
     used = {num(t) for _, t in found} | taken | _lib_nums
     b = json.loads(json.dumps(BUILT_IN))

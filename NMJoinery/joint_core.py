@@ -25,6 +25,7 @@ SPACE_AUTO, SPACE_EVEN, SPACE_FIXED = 0, 1, 2   # M&T gaps between tenons: half 
 MT_MAX_TENON = 12.5     # wider than this -> split into more tenons (wood movement, glue starvation)
 MT_MIN_CHEEK = 0.15     # keep at least 1.5 mm of B on each side of the tenon
 MT_MIN_BOTTOM = 0.3     # warn when less than 3 mm of A is left behind a blind mortise
+TAB_MIN_BOTTOM = 0.25   # blind tab slots: warn below 2.5 mm (3/4 of 12 mm ply leaves 2.8 mm: normal, no warning)
 
 
 class JointError(Exception):
@@ -346,7 +347,11 @@ def analyse(body_a, body_b, spec=None, fixed_roles=False):
     fe = [(min(c[k] for c in cs), max(c[k] for c in cs)) for k in range(3)]
     a_ext = fr.extents(body_a)
     through = a_ext[2][1]
-    depth = through if (s['depth'] <= 0 or s['depth'] >= through) else s['depth']
+    frac = s.get('depth_frac', 0.0) or 0.0
+    if 0 < frac < 1:                         # blind, as a part of A's thickness (3/4 of the board); wins over Depth
+        depth = frac * through
+    else:
+        depth = through if (s['depth'] <= 0 or s['depth'] >= through) else s['depth']
     ext_r = [fe[0], fe[1], (0.0, depth)]
     ov = intersect_copy(body_a, fr.box(ext_r))
     if not ov:
@@ -431,14 +436,39 @@ def mt_sizes(J, s, notes):
 
 
 def _blind_tab_notes(J, gap, notes):
-    """Blind tab-and-slot (not M&T): a note only, no geometry change. Keep MT_MIN_BOTTOM of A behind the slot."""
+    """Blind tab-and-slot (not M&T): a note only, no geometry change. Keep TAB_MIN_BOTTOM of A behind the slot."""
     a, d = J['a_thick'], J['depth']
     left = a - d - gap      # the 1/3-1/2 groove rule is for grooves / dados, not tab slots (drawer fronts use 3/4)
     if left < 0:
         notes.append('the blind slots break through %s (Depth + gap > %.1f mm): use Depth 0 for through tabs'
                      % (J['A'].name, a * 10))
-    elif left < MT_MIN_BOTTOM:
+    elif left < TAB_MIN_BOTTOM:
         notes.append('only %.1f mm of %s left behind the blind slots' % (left * 10, J['A'].name))
+
+
+SEVER_PROBE = 0.1      # cm: look 1 mm past each side of the slots for wood of A
+
+
+def _no_severing(J, region, gap):
+    """End-to-face: the slots in A run across B's thickness (axis 1). Where A has wood at the slot but none on
+    EITHER side of it (A is a strip no wider than B there, e.g. the leg between two drawer openings), the slots
+    would cut A apart: refuse, so a whole-box pick just leaves this pair out (create_all reports it). Wood on one
+    side = slots at A's edge (notches), which is normal. Places where A has no wood at the slot at all (the joint
+    line crosses an opening) are not counted. Probed all along the joint (every ~3 mm), half way into A."""
+    fr, A = J['fr'], J['A']
+    lo, hi = region[1]
+    mid = (lo + hi) / 2
+    d = (region[2][0] + region[2][1]) / 2
+    a0, a1 = region[0]
+    n = max(8, min(200, int((a1 - a0) / 0.3)))
+    for i in range(n + 1):
+        u = a0 + (a1 - a0) * (0.02 + 0.96 * i / n)
+        if not inside(A, fr.pt([u, mid, d])):
+            continue                                    # no wood here anyway: nothing to cut apart
+        if not (inside(A, fr.pt([u, lo - gap - SEVER_PROBE, d])) or inside(A, fr.pt([u, hi + gap + SEVER_PROBE, d]))):
+            raise JointError('no joint: the slots would cut %s apart (no wood on either side of them; the slots are '
+                             '%.1f mm across). Glue or screw this one, or leave more of %s around it'
+                             % (A.name, (hi - lo + 2 * gap) * 10, A.name))
 
 
 def build_tools(body_a, body_b, spec=None, fixed_roles=False):
@@ -466,6 +496,9 @@ def build_tools(body_a, body_b, spec=None, fixed_roles=False):
         m = (region[kb][0] + region[kb][1]) / 2
         if s['tenon_t'] < region[kb][1] - region[kb][0]:
             region[kb] = [m - s['tenon_t'] / 2, m + s['tenon_t'] / 2]
+
+    if J['mode'] == 'butt':
+        _no_severing(J, region, gap)
 
     segs = layout(region[0][0], region[0][1], J['mode'], s)
     if not mt and s['count'] < 1 and s['finger_w'] <= 0 and s['tab_len'] <= 0:
@@ -545,7 +578,7 @@ def build_tools(body_a, body_b, spec=None, fixed_roles=False):
 
 
 DEFAULTS = {
-    'gap': 0.02,        # clearance per side of each finger/tab (cm) = 0.2 mm (fit test 1 Dec 2026)
+    'gap': 0.03,        # clearance per side of each finger/tab (cm) = 0.3 mm (0.25 was still a little tight on the 20 Dec horseDryerStand)
     'bit_d': 0.635,     # 1/4" bit
     'relief': RELIEF_DOGBONE,
     'count': 0,         # 0 = auto (finger width ~ ratio x board thickness, odd count for corners)
@@ -553,6 +586,7 @@ DEFAULTS = {
     'ratio': 2.0,       # auto finger / tab width = ratio x board thickness
     'flip': 0,          # corner: swap which board owns the end fingers; butt: tabs at the ends
     'depth': 0.0,       # butt joints: 0 = through
+    'depth_frac': 0.0,  # butt joints: blind depth as a part of the other board (0.75 = 3/4); 0 = use depth
     'tenon_t': 0.0,     # butt joints: 0 = full board thickness, else centred tenon
     'tab_len': 0.0,     # butt joints: 0 = equal tabs and gaps, else fixed tab length
     'end_off': 0.0,     # butt joints: keep this far from the ends of the face (M&T: edge shoulders, 0 = auto)
